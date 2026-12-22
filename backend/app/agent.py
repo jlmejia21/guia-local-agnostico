@@ -74,9 +74,15 @@ TOOL_BUDGETS = {
     "guia_agent": 1,
     "actualidad_agent": 1,
     "mixto_agent": 2,
-    "rutas_investigador": 3,
+    "rutas_investigador": 2,
     "rutas_redactor": 0,
 }
+
+# Recordatorio para forzar que un especialista consulte su herramienta antes de responder
+_FORCE_TOOL_HINT = (
+    "\n\n# Acción obligatoria\nAntes de responder debes llamar a la herramienta disponible "
+    "({tools}) con una consulta amplia. No respondas todavía con texto."
+)
 
 _MONTHS_ES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
@@ -223,8 +229,60 @@ def _recent_context(state: MessagesState, limit: int = 6) -> list[Any]:
     return messages[-limit:]
 
 
+def _normalize(text: str) -> str:
+    low = text.lower()
+    replacements = str.maketrans("áéíóúüñ", "aeiouun")
+    return low.translate(replacements)
+
+
+# Palabras clave para preclasificar sin depender del LLM (el LLM solo decide casos ambiguos)
+_ROUTE_WORDS = ("ruta", "rutas", "itinerario", "itinerarios", "plan de", "planificar", "arma un plan", "armar un plan", "armar una ruta", "arma una ruta")
+_CURRENT_WORDS = ("clima", "pronostico", "lluvia", "lluvias", "llover", "llueve", "lloviendo", "llovizna", "temperatura", "temperaturas", "grados", "sensacion termica", "nublado", "soleado", "evento", "eventos", "exposicion", "exposiciones", "concierto", "conciertos", "festival", "festivales", "finde")
+_GUIDE_WORDS = ("desayun", "almorz", "cenar", "comer", "restaurante", "restaurantes", "barrio", "barrios", "museo", "museos", "mercado", "mercados", "visitar", "donde", "lugar", "lugares", "hospedaje", "hotel", "precio", "precios", "tour", "paseo", "guia", "que hacer")
+_FOLLOWUP_WORDS = ("domingo", "sabado", "lunes", "martes", "miercoles", "jueves", "viernes", "manana", "tarde", "noche", "finde", "fin de semana")
+
+
+def heuristic_intent(messages: list[Any]) -> str | None:
+    """Reglas deterministas para intenciones claras; devuelve None si debe decidir el LLM."""
+    user_messages = [m for m in messages if isinstance(m, HumanMessage) or getattr(m, "type", "") == "human"]
+    if not user_messages:
+        return None
+    text = _normalize(str(user_messages[-1].content))
+
+    # 1) Ruta/itinerario explícito
+    if any(word in text for word in _ROUTE_WORDS):
+        return "ruta"
+
+    has_current = any(word in text for word in _CURRENT_WORDS)
+    has_guide = any(word in text for word in _GUIDE_WORDS)
+    if has_current and has_guide:
+        return "mixto"
+    if has_current:
+        return "actualidad"
+    if has_guide:
+        return "guia"
+
+    # 2) Seguimiento corto ("¿Y el domingo?", "¿y mañana?") -> mira los turnos anteriores
+    is_followup = text.startswith(("y el", "y la", "y manana", "¿y", "y del", "y para")) or (
+        len(text) <= 40 and any(word in text for word in _FOLLOWUP_WORDS)
+    )
+    if is_followup:
+        previous = " ".join(_normalize(str(m.content)) for m in messages[:-1][-4:])
+        if any(word in previous for word in _CURRENT_WORDS):
+            return "actualidad"
+        if any(word in previous for word in _ROUTE_WORDS):
+            return "ruta"
+    return None
+
+
 def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
     """Nodo supervisor: clasifica la intención del último mensaje del usuario."""
+    history = list(state.get("messages") or [])
+    heuristic = heuristic_intent(history)
+    if heuristic:
+        logger.info("supervisor -> intent=%s (reglas)", heuristic)
+        return {"agent": heuristic}
+
     messages = [SystemMessage(content=_load_prompt("supervisor.md")), *_recent_context(state)]
     try:
         response = model.invoke(messages)
@@ -232,7 +290,7 @@ def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Supervisor falló (%s); uso 'guia' por defecto", exc)
         intent = "guia"
-    logger.info("supervisor -> intent=%s", intent)
+    logger.info("supervisor -> intent=%s (LLM)", intent)
     return {"agent": intent}
 
 
@@ -267,23 +325,40 @@ def _make_specialist_node(
         used_tools = sum(1 for m in all_messages if isinstance(m, ToolMessage))
 
         if names and used_tools >= budget:
-            # Presupuesto de tools agotado: obligamos a responder con lo que ya tiene
+            # Presupuesto de tools agotado: respondemos con el modelo SIN tools (no puede pedir más)
             system_content += (
                 "\n\n# Instrucción final\nYa consultaste las herramientas necesarias. "
                 "Responde ahora al usuario con la información disponible, sin usar herramientas."
             )
-            response = runnable.invoke(
+            # tools presentes en la petición + tool_choice="none": evita que DeepSeek escriba
+            # su markup de tool calls como texto y respeta el modo thinking desactivado.
+            response = no_tools_runnable.invoke(
                 [SystemMessage(content=system_content), *all_messages]
             )
         else:
             response = runnable.invoke([SystemMessage(content=system_content), *all_messages])
-            # Si el modelo pide varias veces la misma tool en un turno, dejamos solo la primera
+
+            # Si el especialista aún no usó ninguna tool y respondió directo, lo reintentamos
+            # una vez exigiéndole consultar su herramienta (p. ej. clima sin buscar en la web).
+            if (
+                names
+                and used_tools == 0
+                and not (isinstance(response, AIMessage) and response.tool_calls)
+            ):
+                retry_system = system_content + _FORCE_TOOL_HINT.format(tools=", ".join(names))
+                forced_runnable = model.bind_tools(bound_tools, tool_choice="required")
+                retry = forced_runnable.invoke([SystemMessage(content=retry_system), *all_messages])
+                if isinstance(retry, AIMessage) and retry.tool_calls:
+                    response = retry
+
+            # Una tool como máximo una vez por respuesta y sin pasarse del presupuesto restante
             if names and isinstance(response, AIMessage) and response.tool_calls:
+                remaining = max(budget - used_tools, 1)
                 seen: set[str] = set()
                 kept: list[dict[str, Any]] = []
                 for call in response.tool_calls:
                     call_name = str(call.get("name") or "")
-                    if call_name in names and call_name not in seen:
+                    if call_name in names and call_name not in seen and len(kept) < remaining:
                         seen.add(call_name)
                         kept.append(call)
                 if len(kept) != len(response.tool_calls):

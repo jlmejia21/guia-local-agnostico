@@ -11,3 +11,4 @@ __pycache__/
 backend/data/
 backend/static/
 backups/
+backend/evals/results/

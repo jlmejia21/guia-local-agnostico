@@ -62,3 +62,9 @@ prod-down:
 
 prod-backup:
 	@./scripts/backup.sh
+
+evals:
+	cd backend && ../.venv/bin/python evals/run_evals.py
+
+evals-fast:
+	cd backend && ../.venv/bin/python evals/run_evals.py --no-judge

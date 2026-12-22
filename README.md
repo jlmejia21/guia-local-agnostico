@@ -402,6 +402,42 @@ START ──► supervisor (DeepSeek, JSON {"intent": ...})
       ` ```itinerario `) y citas de ambas tools.
     - presupuesto de tools y mapeo nodo → agente visible (`Actualidad`, `Rutas`, etc.).
 
+## Evals (preguntas reales + juez LLM)
+
+Dataset en `backend/evals/cases.json` y runner en `backend/evals/run_evals.py`.
+Cada caso define: pregunta(s), agente esperado, tools esperadas, tipo de citas
+(`file`/`url`), si debe generar itinerario y una rúbrica para el juez LLM.
+
+| Caso | Pregunta | Agente esperado | Tools |
+|---|---|---|---|
+| `clima_fin_de_semana` | ¿Qué clima hará este fin de semana en Lima? | `actualidad` | `web_search` (1) |
+| `desayuno_guia_local` | ¿Dónde desayunar en el centro según la guía local? | `guia` | `file_search` |
+| `ruta_gastronomica_un_dia` | Arma una ruta gastronómica de un día en Lima. | `ruta` | `file_search` (+ `web_search`) + itinerario 5–7 paradas |
+| `mixto_desayuno_y_clima` | ¿Dónde desayunar cerca de Miraflores y qué clima hará mañana? | `mixto` | `file_search` + `web_search` |
+| `seguimiento_clima_domingo` | “¿Qué clima…?” → “¿Y el domingo?” | `actualidad` | `web_search` |
+| `fuera_de_alcance_cancun` | ¿Qué playas me recomiendas en Cancún? | cualquiera | debe reconducir a Lima |
+
+```bash
+# backend local levantado en :8010 (o --base-url https://tu-dominio)
+cd backend
+../.venv/bin/python evals/run_evals.py               # evals completas + juez DeepSeek
+../.venv/bin/python evals/run_evals.py --no-judge    # solo checks deterministas
+../.venv/bin/python evals/run_evals.py --case clima_fin_de_semana
+```
+
+- **Checks deterministas**: agente, tools (exact/includes), citas, `itinerary` + 5–7 paradas,
+  sin error, respuesta no vacía.
+- **Juez LLM**: DeepSeek evalúa la respuesta contra la rúbrica y devuelve
+  `{pass, score 1-5, reason}`; el informe JSON queda en `backend/evals/results/`
+  (ignorado por git).
+- **Supervisor híbrido**: antes del LLM hay reglas (`heuristic_intent`) para clima/eventos →
+  `actualidad`, rutas → `ruta`, guía → `guia`, y mixto cuando hay ambos; los seguimientos
+  (“¿Y el domingo?”) usan el contexto. El LLM solo decide preguntas ambiguas.
+- **Presupuesto de tools**: `guia`/`actualidad` 1, `mixto` 2, `ruta` 2; cuando el modelo
+  repite tool en un turno se queda solo la primera. Si un especialista no usa su tool
+  obligatoria, se reintenta con `tool_choice="required"`.
+- **Resultado actual**: `6/6 evals aprobadas` (checks deterministas + juez 4–5/5).
+
 ## Servidor actual (DigitalOcean)
 
 El servidor real y cómo se configuró (Droplet, firewall, Docker, `.env.production`, GHCR,

@@ -1,6 +1,32 @@
 """Tests unitarios del supervisor multiagente y de los prompts por especialista."""
 
+from langchain_core.messages import AIMessage, HumanMessage
+
 from app import agent
+
+
+def test_heuristic_intent_clima_guia_ruta_mixto():
+    assert agent.heuristic_intent([HumanMessage(content="¿Qué clima hará este fin de semana en Lima?")]) == "actualidad"
+    assert agent.heuristic_intent([HumanMessage(content="¿Va a llover mañana en Miraflores?")]) == "actualidad"
+    assert agent.heuristic_intent([HumanMessage(content="¿Dónde desayunar en el centro según la guía local?")]) == "guia"
+    assert agent.heuristic_intent([HumanMessage(content="Arma una ruta gastronómica de un día en Lima.")]) == "ruta"
+    assert (
+        agent.heuristic_intent(
+            [HumanMessage(content="¿Dónde desayunar cerca de Miraflores y qué clima hará mañana?")]
+        )
+        == "mixto"
+    )
+    assert agent.heuristic_intent([HumanMessage(content="¿Qué playas me recomiendas en Cancún?")]) is None
+
+
+def test_heuristic_intent_followup_uses_context():
+    msgs = [
+        HumanMessage(content="¿Qué clima hará este fin de semana en Lima?"),
+        AIMessage(content="El sábado estará nublado y el domingo con sol."),
+        HumanMessage(content="¿Y el domingo?"),
+    ]
+    assert agent.heuristic_intent(msgs) == "actualidad"
+    assert agent.heuristic_intent([HumanMessage(content="¿Y el domingo?")]) is None
 
 
 def test_parse_intent_reads_valid_json():
