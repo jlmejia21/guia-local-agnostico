@@ -2,7 +2,9 @@
 
 from app import agent
 from app.guardrails import (
+    GuardrailMetrics,
     StreamSanitizer,
+    contains_sensitive_input,
     sanitize_text,
     validate_chat_input,
     wrap_tool_result,
@@ -84,6 +86,28 @@ def test_validate_chat_input_cleans_control_chars_and_rejects_blank():
         raise AssertionError("debía fallar")
     except ValueError:
         pass
+
+
+def test_contains_sensitive_input_detects_keys_and_allows_normal_text():
+    assert contains_sensitive_input("Te paso mi API key: sk-1234567890abcdefghijklmnop") is True
+    assert contains_sensitive_input("token: ghp_abcdefghijklmnopqrstuvwxyz123456") is True
+    assert contains_sensitive_input("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456") is True
+    assert contains_sensitive_input("AKIAABCDEFGHIJKLMNOP") is True
+    assert contains_sensitive_input("contraseña: superclave123") is True
+    # Texto normal de viajes no debe marcarse
+    assert contains_sensitive_input("¿Cuál es el código de vestimenta para un restaurante?") is False
+    assert contains_sensitive_input("¿Dónde puedo ver una función de teatro en Lima?") is False
+    assert contains_sensitive_input("Quiero una ruta gastronómica de un día") is False
+
+
+def test_guardrail_metrics_counts_and_reset():
+    m = GuardrailMetrics()
+    m.inc("rate_limit_chat")
+    m.inc("rate_limit_chat", 2)
+    m.inc("output_sanitized")
+    assert m.snapshot() == {"output_sanitized": 1, "rate_limit_chat": 3}
+    m.reset()
+    assert m.snapshot() == {}
 
 
 # --------------------------------------------------------------------------- rate limit

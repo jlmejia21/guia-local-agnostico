@@ -262,12 +262,14 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"ERROR: el backend en {base_url} no responde: {exc}", file=sys.stderr)
             return 2
-        token = register_eval_user(client)
-        headers = {"Authorization": f"Bearer {token}"}
+        # Varios usuarios de eval para no chocar con el rate limit del chat (12 msg/min/usuario)
+        # ni con el de auth (10 registros/min/IP): 3 usuarios cubren hasta 36 mensajes/min.
+        user_tokens = [register_eval_user(client) for _ in range(min(3, len(cases)))]
 
         results: list[dict[str, Any]] = []
-        for case in cases:
+        for index, case in enumerate(cases):
             started = time.perf_counter()
+            headers = {"Authorization": f"Bearer {user_tokens[index % len(user_tokens)]}"}
             conv_id = create_conversation(client, headers, f"eval: {case['id']}")
             messages = case.get("messages") or [case["question"]]
             obs: dict[str, Any] = {}

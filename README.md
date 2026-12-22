@@ -451,7 +451,12 @@ Sin proveedores externos; todo en `backend/app/guardrails.py`, `ratelimit.py`, `
 - **Rate limiting en memoria** (`SlidingWindowLimiter`): 12 mensajes/min por usuario en `/api/chat/stream` y 10 intentos/min por IP en login/registro → `429` con `Retry-After`. Es por proceso: con varias réplicas habría que pasar a Redis/Postgres.
 - **Validación de entrada**: `validate_chat_input` elimina caracteres de control y rechaza mensajes vacíos (`422`).
 - **Respuesta final sin tools**: al agotar el presupuesto de tools se limpian los `tool_calls`/`ToolMessage` del historial y los resultados pasan como contexto; si el modelo igual devuelve solo markup DSML, se reintenta sin tools declaradas (`_final_answer_messages`).
-- **Tests**: `backend/tests/test_guardrails.py` (wrap/truncado, DSML partido, tokens especiales, rate limit, prompts, límites) → total **32 tests** + `make evals-fast` 6/6.
+- **Fase 2 (afinado)**:
+  - `_OFFTOPIC_REGEX` con límites de palabra en `agent.py`: evita falsos positivos (“función de teatro”, “código de vestimenta” siguen yendo a `guia`); casos nuevos en evals.
+  - `contains_sensitive_input`: rechaza mensajes con API keys/tokens/contraseñas (`sk-…`, `ghp_…`, `Bearer …`, `contraseña: …`) con `422` antes de guardarlos o llamar al LLM.
+  - `GuardrailMetrics` + `GET /api/guardrails/stats` (autenticado): contadores en memoria de `intent_fuera`, `intent_seguridad`, `rate_limit_chat/auth`, `output_sanitized`, `output_truncated`, `sensitive_input_rejected`, `tool_result_truncated`, `final_answer_retry`, `tool_budget_exhausted_*`.
+  - El runner de evals usa 3 usuarios temporales para respetar los rate limits al correr los 15 casos.
+- **Tests**: `backend/tests/test_guardrails.py` (wrap/truncado, DSML partido, tokens especiales, secretos, métricas, rate limit, prompts, límites) → total **39 tests** + `make evals-fast` y evals con juez.
 
 ## Servidor actual (DigitalOcean)
 

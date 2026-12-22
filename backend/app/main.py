@@ -52,7 +52,12 @@ from .auth import (
 )
 from .config import settings
 from .db import SessionLocal, get_db
-from .guardrails import StreamSanitizer, validate_chat_input
+from .guardrails import (
+    StreamSanitizer,
+    contains_sensitive_input,
+    metrics as guardrail_metrics,
+    validate_chat_input,
+)
 from .itinerary import ItineraryFilter, normalize_itinerary
 from .ratelimit import SlidingWindowLimiter
 from .models import Message, User, utcnow
@@ -119,6 +124,7 @@ def enforce_chat_rate_limit(
 ) -> None:
     allowed, retry_after = _chat_limiter.allow(f"chat:{user.id}")
     if not allowed:
+        guardrail_metrics.inc("rate_limit_chat")
         logger.warning("guardrail: rate limit chat user=%s", user.id)
         raise HTTPException(
             status_code=429,
@@ -130,6 +136,7 @@ def enforce_chat_rate_limit(
 def enforce_auth_rate_limit(request: Request) -> None:
     allowed, retry_after = _auth_limiter.allow(f"auth:{_client_ip(request)}")
     if not allowed:
+        guardrail_metrics.inc("rate_limit_auth")
         logger.warning("guardrail: rate limit auth ip=%s", _client_ip(request))
         raise HTTPException(
             status_code=429,
@@ -535,6 +542,10 @@ def chat_event_stream(
         safe_tail = sanitizer.finish()
         if safe_tail:
             yield from process_cleaned(safe_tail)
+        if sanitizer.removed:
+            guardrail_metrics.inc("output_sanitized")
+        if sanitizer.truncated:
+            guardrail_metrics.inc("output_truncated")
         if sanitizer.removed or sanitizer.truncated:
             logger.warning(
                 "guardrail: salida saneada conv=%s removed_chars=%s truncated=%s",
@@ -589,7 +600,15 @@ def chat_stream(
     try:
         message = validate_chat_input(request.message)
     except ValueError as exc:
+        guardrail_metrics.inc("input_rejected")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if contains_sensitive_input(message):
+        guardrail_metrics.inc("sensitive_input_rejected")
+        logger.warning("guardrail: mensaje con posible secreto rechazado user=%s", user.id)
+        raise HTTPException(
+            status_code=422,
+            detail="No compartas claves API, tokens ni contraseñas en el chat.",
+        )
     logger.info("chat/stream conv=%s user=%s chars=%s", conv.id, user.id, len(message))
     return StreamingResponse(
         chat_event_stream(message, conv.id, user.id),
@@ -636,6 +655,12 @@ def get_itinerary(
 def get_agent(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Ficha del agente para la página /agente (modelo, proveedor, instrucciones, tools)."""
     return agent.get_agent_info(db)
+
+
+@app.get("/api/guardrails/stats")
+def get_guardrails_stats(user: User = Depends(get_current_user)) -> dict[str, Any]:
+    """Contadores en memoria de disparos de guardrails (se reinician al reiniciar la app)."""
+    return {"metrics": guardrail_metrics.snapshot()}
 
 
 # --------------------------------------------------------------------------- frontend estático (SPA)

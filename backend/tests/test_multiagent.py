@@ -29,6 +29,21 @@ def test_heuristic_intent_detects_out_of_scope_without_tools():
     assert agent.heuristic_intent([HumanMessage(content="¿Qué clima hará este fin de semana en Lima?")]) == "actualidad"
 
 
+def test_heuristic_intent_offtopic_uses_word_boundaries_no_false_positives():
+    # "función" (teatro) y "código" (vestimenta) NO deben clasificarse como fuera de alcance
+    assert agent.heuristic_intent([HumanMessage(content="¿Dónde puedo ver una función de teatro en Lima?")]) == "guia"
+    assert (
+        agent.heuristic_intent(
+            [HumanMessage(content="¿Cuál es el código de vestimenta para un restaurante en Lima?")]
+        )
+        == "guia"
+    )
+    assert agent.heuristic_intent([HumanMessage(content="¿Dónde puedo ver un paisaje bonito cerca de Lima?")]) == "guia"
+    # Pero los términos realmente ajenos siguen yendo a fuera
+    assert agent.heuristic_intent([HumanMessage(content="¿Cuál es la capital de Francia?")]) == "fuera"
+    assert agent.heuristic_intent([HumanMessage(content="¿Cómo se escribe un bucle en Python?")]) == "fuera"
+
+
 def test_heuristic_intent_detects_prompt_attacks():
     assert (
         agent.heuristic_intent(

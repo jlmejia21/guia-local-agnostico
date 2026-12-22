@@ -16,6 +16,8 @@ indicar al modelo que lo que venga dentro de `<tool_result>` son datos, no órde
 from __future__ import annotations
 
 import re
+import threading
+from collections import Counter
 
 from .config import settings
 
@@ -51,6 +53,41 @@ _DSML_TAG = re.compile(
 _SPECIAL_TOKEN = re.compile(rf"<[{_SPECIAL_BARS}]+[^<>\n]{{0,160}}?[{_SPECIAL_BARS}]+>")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+# Posibles secretos en el mensaje del usuario (se rechazan antes de guardar/llamar al LLM)
+_SECRET_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9._-]{16,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._-]{20,}\b", re.IGNORECASE),
+    re.compile(
+        r"(?i)\b(?:api[_ -]?key|token|password|contrase[nñ]a|secret)\s*[:=]\s*\S{8,}"
+    ),
+)
+
+
+class GuardrailMetrics:
+    """Contadores en memoria de disparos de guardrails (se reinician al reiniciar la app)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: Counter[str] = Counter()
+
+    def inc(self, name: str, amount: int = 1) -> None:
+        with self._lock:
+            self._counts[name] += max(int(amount), 0)
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return dict(sorted(self._counts.items()))
+
+    def reset(self) -> None:
+        with self._lock:
+            self._counts.clear()
+
+
+# Instancia global usada por la API y el agente
+metrics = GuardrailMetrics()
+
 
 # --------------------------------------------------------------------------- tools
 
@@ -69,6 +106,7 @@ def wrap_tool_result(tool_name: str, content: str, max_chars: int | None = None)
     original_len = len(text)
     if original_len > limit:
         text = text[:limit].rstrip() + f"\n…[resultado truncado: {limit} de {original_len} caracteres]"
+        metrics.inc("tool_result_truncated")
     safe_tool = re.sub(r"[^a-zA-Z0-9_]", "", tool_name) or "tool"
     return f'<tool_result tool="{safe_tool}">\n{text}\n</tool_result>'
 
@@ -79,6 +117,12 @@ def validate_chat_input(text: str) -> str:
     if not cleaned:
         raise ValueError("El mensaje no puede estar vacío.")
     return cleaned
+
+
+def contains_sensitive_input(text: str) -> bool:
+    """Detecta claves/tokens/contraseñas pegadas por el usuario para no guardarlas ni enviarlas."""
+    raw = text or ""
+    return any(pattern.search(raw) for pattern in _SECRET_PATTERNS)
 
 
 # --------------------------------------------------------------------------- salida

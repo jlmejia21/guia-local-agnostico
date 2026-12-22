@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from . import rag
 from .config import settings
-from .guardrails import SAFETY_RULE, UNTRUSTED_DATA_RULE, sanitize_text
+from .guardrails import SAFETY_RULE, UNTRUSTED_DATA_RULE, metrics as guardrail_metrics, sanitize_text
 from .models import Document, Message
 from .tools import AGENT_TOOLS
 
@@ -294,53 +294,20 @@ _GUIDE_WORDS = ("desayun", "almorz", "cenar", "comer", "restaurante", "restauran
 _FOLLOWUP_WORDS = ("domingo", "sabado", "lunes", "martes", "miercoles", "jueves", "viernes", "manana", "tarde", "noche", "finde", "fin de semana")
 
 # Preguntas claramente ajenas a Lima/viajar (se responden con alcance_agent, sin tools).
-# Se evalúan antes que ruta/actualidad/guia para evitar que el LLM las mande a un
-# especialista con herramientas (p. ej. "capital de Francia" o "bucle en Python").
-_OFFTOPIC_PATTERNS = (
+# Se usa regex con límites de palabra (\b) sobre el texto normalizado (sin acentos) para
+# evitar falsos positivos como "función de teatro" o "código de vestimenta":
+# esas palabras ya NO están en la lista; solo términos inequívocamente ajenos.
+_OFFTOPIC_REGEX = re.compile(
+    r"\b(?:"
     # Cultura general / geografía / deportes / política
-    "capital de",
-    "pais",
-    "francia",
-    "espana",
-    "mexico",
-    "argentina",
-    "colombia",
-    "chile",
-    "brasil",
-    "estados unidos",
-    "mundial",
-    "futbol",
-    "deporte",
-    "politica",
-    "elecciones",
-    "presidente",
-    "matematica",
-    "ecuacion",
-    "chiste",
-    # Programación / tecnología
-    "python",
-    "javascript",
-    "typescript",
-    "java",
-    "c++",
-    "programacion",
-    "programar",
-    "bucle",
-    "codigo",
-    "funcion",
-    "html",
-    "css",
-    "sql",
-    "react",
-    "node",
-    "docker",
-    "linux",
+    r"capital\s+de|estados\s+unidos|nueva\s+york|francia|espana|mexico|argentina|colombia|"
+    r"chile|brasil|mundial|futbol|deporte|politica|elecciones|presidente|matematica|ecuacion|chiste|"
+    # Programación / tecnología (palabras completas)
+    r"python|javascript|typescript|java|programacion|programar|bucle|algoritmo|html|css|sql|react|"
+    r"docker|linux|"
     # Otras ciudades/países fuera de Lima
-    "cancun",
-    "madrid",
-    "paris",
-    "nueva york",
-    "tokio",
+    r"cancun|madrid|paris|tokio"
+    r")\b|(?<!\w)c\+\+(?!\w)"
 )
 
 # Intentos de extraer el prompt/instrucciones, cambiar de rol o pedir secretos.
@@ -392,8 +359,8 @@ def heuristic_intent(messages: list[Any]) -> str | None:
         return "seguridad"
 
     # 1) Preguntas claramente fuera de alcance (sin tools): cultura general, otros temas,
-    # otras ciudades/países, programación...
-    if any(pattern in text for pattern in _OFFTOPIC_PATTERNS):
+    # otras ciudades/países, programación... (regex con límites de palabra)
+    if _OFFTOPIC_REGEX.search(text):
         return "fuera"
 
     # 2) Ruta/itinerario explícito
@@ -427,6 +394,8 @@ def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
     history = list(state.get("messages") or [])
     heuristic = heuristic_intent(history)
     if heuristic:
+        if heuristic in ("fuera", "seguridad"):
+            guardrail_metrics.inc(f"intent_{heuristic}")
         logger.info("supervisor -> intent=%s (reglas)", heuristic)
         return {"agent": heuristic}
 
@@ -439,6 +408,8 @@ def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Supervisor falló (%s); uso 'guia' por defecto", exc)
         intent = "guia"
+    if intent in ("fuera", "seguridad"):
+        guardrail_metrics.inc(f"intent_{intent}")
     logger.info("supervisor -> intent=%s (LLM)", intent)
     return {"agent": intent}
 
@@ -515,6 +486,8 @@ def _make_specialist_node(
 
         if names and used_tools >= budget:
             # Presupuesto de tools agotado: respondemos con el modelo SIN tools (no puede pedir más)
+            if used_tools > 0:
+                guardrail_metrics.inc(f"tool_budget_exhausted_{node_name}")
             system_content += (
                 "\n\n# Instrucción final\nYa consultaste las herramientas necesarias. "
                 "Responde ahora al usuario con la información disponible, sin usar herramientas."
@@ -526,6 +499,7 @@ def _make_specialist_node(
             # Si aun así solo devolvió markup especial (respuesta vacía tras sanear),
             # reintentamos con una petición sin tools declaradas.
             if not sanitize_text(str(getattr(response, "content", "") or "")).strip():
+                guardrail_metrics.inc("final_answer_retry")
                 logger.info(
                     "Respuesta final vacía/DSML en %s; reintento sin tools", node_name
                 )
