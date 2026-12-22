@@ -87,6 +87,8 @@ class Message(Base):
     itinerary_id: Mapped[str | None] = mapped_column(
         ForeignKey("itineraries.id", ondelete="SET NULL"), nullable=True
     )
+    # Multiagente: qué especialista respondió ('guia' | 'actualidad' | 'mixto' | 'ruta')
+    agent: Mapped[str | None] = mapped_column(String(32), nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

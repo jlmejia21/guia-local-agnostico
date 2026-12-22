@@ -385,7 +385,10 @@ START ──► supervisor (DeepSeek, JSON {"intent": ...})
   `deepseek-flash` activa thinking por defecto y con tools exige devolver `reasoning_content`
   (langchain-openai lo descarta → error 400 en el segundo turno del loop).
 - **SSE**: mismo contrato (`token`, `tool_start`, `tool_done`, `citations`, `itinerary_start`,
-  `itinerary`, `done`); `agent.stream_chat` añade el campo `agent` en sus eventos internos.
+  `itinerary`, `done`) + nuevo evento `agent` (`{type:"agent", agent:"guia|actualidad|mixto|ruta",
+  label:"Guía local|Actualidad|Guía + actualidad|Rutas"}`) cuando empieza a responder un
+  especialista. El chat muestra un chip con el agente (p. ej. `Actualidad`) junto a las tools y
+  se guarda en `messages.agent` (migración `0005_message_agent`) para verse al recargar.
 - **Ficha del agente**: `GET /api/agent` devuelve `kind: "langgraph-multiagent"` y la lista
   `agents` (equipo); la página `/agente` y `/sistema` muestran el equipo y la Fase 8.
 - **Tests**: `backend/tests/test_multiagent.py` (parseo de intención, rutas, presupuestos,

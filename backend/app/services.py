@@ -38,6 +38,7 @@ def message_to_dict(msg: Message) -> dict[str, Any]:
         "tools": msg.tools or [],
         "citations": msg.citations or [],
         "itineraryId": msg.itinerary_id,
+        "agent": msg.agent,
         "createdAt": _iso(msg.created_at),
     }
     if msg.itinerary is not None:

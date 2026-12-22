@@ -84,6 +84,21 @@ TOOL_LABELS = {
     "web_search": "Buscando en la web",
 }
 
+# Nodo interno del grafo -> agente visible para el usuario
+NODE_TO_AGENT = {
+    "guia_agent": "guia",
+    "actualidad_agent": "actualidad",
+    "mixto_agent": "mixto",
+    "rutas_investigador": "ruta",
+    "rutas_redactor": "ruta",
+}
+AGENT_LABELS = {
+    "guia": "Guía local",
+    "actualidad": "Actualidad",
+    "mixto": "Guía + actualidad",
+    "ruta": "Rutas",
+}
+
 
 def _warm_up_rag() -> None:
     """Indexa la guía local en segundo plano al arrancar (no bloquea la API)."""
@@ -328,6 +343,7 @@ def chat_event_stream(
     active_tools: dict[str, str] = {}  # tipo de tool -> id del chip activo
     citations: list[dict[str, Any]] = []
     itinerary_id: str | None = None
+    assistant_agent: str | None = None
     itinerary_filter = ItineraryFilter()
     itinerary_started_announced = 0
     try:
@@ -353,6 +369,7 @@ def chat_event_stream(
                     tools=list(tools_state.values()),
                     citations=citations[:20],
                     itinerary_id=itinerary_id,
+                    agent=assistant_agent,
                     latency_ms=int((time.perf_counter() - started) * 1000),
                 )
             )
@@ -405,6 +422,21 @@ def chat_event_stream(
         try:
             for event in agent.stream_chat(db, conv.id):
                 etype = event.get("type")
+
+                # ¿Qué especialista está respondiendo? Se emite una vez cuando cambia.
+                internal_agent = event.get("agent")
+                if internal_agent:
+                    public_agent = NODE_TO_AGENT.get(str(internal_agent))
+                    if public_agent and public_agent != assistant_agent:
+                        assistant_agent = public_agent
+                        yield sse(
+                            {
+                                "type": "agent",
+                                "agent": public_agent,
+                                "label": AGENT_LABELS.get(public_agent, public_agent),
+                            }
+                        )
+
                 if etype == "token":
                     yield from process_text(str(event.get("value") or ""))
 

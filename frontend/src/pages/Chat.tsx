@@ -1,6 +1,7 @@
 import {
   ArrowUp,
   ArrowUpRight,
+  Bot,
   Check,
   Compass,
   FileText,
@@ -41,10 +42,31 @@ import {
 } from '../services/api'
 import type { Citation, ConversationSummary, Me, Message, ToolActivity } from '../types'
 
-function ToolChips({ tools }: { tools: ToolActivity[] }) {
-  if (tools.length === 0) return null
+const AGENT_LABELS: Record<string, string> = {
+  guia: 'Guía local',
+  actualidad: 'Actualidad',
+  mixto: 'Guía + actualidad',
+  ruta: 'Rutas',
+}
+
+function agentLabelFor(agent?: string): string | undefined {
+  if (!agent) return undefined
+  return AGENT_LABELS[agent] ?? agent
+}
+
+function ToolChips({ tools, agentLabel }: { tools: ToolActivity[]; agentLabel?: string }) {
+  if (tools.length === 0 && !agentLabel) return null
   return (
-    <div className="mb-2.5 flex flex-wrap gap-2">
+    <div className="mb-2.5 flex flex-wrap items-center gap-2">
+      {agentLabel && (
+        <span
+          className="animate-fade-in inline-flex items-center gap-1.5 rounded-full border border-forest/20 bg-forest/10 px-2.5 py-1 text-[11px] font-semibold text-forest"
+          title="Especialista que respondió"
+        >
+          <Bot className="h-3.5 w-3.5" />
+          {agentLabel}
+        </span>
+      )}
       {tools.map((tool) => (
         <span
           key={tool.id}
@@ -512,7 +534,13 @@ export default function Chat() {
 
       try {
         for await (const ev of streamAssistantReply(text, controller.signal, convId)) {
-          if (ev.type === 'tool_start') {
+          if (ev.type === 'agent') {
+            updateMessage(assistantMsg.id, (m) => ({
+              ...m,
+              agent: ev.agent,
+              agentLabel: ev.label,
+            }))
+          } else if (ev.type === 'tool_start') {
             updateMessage(assistantMsg.id, (m) => ({
               ...m,
               tools: [
@@ -938,7 +966,10 @@ export default function Chat() {
                         <Compass className="h-4 w-4" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <ToolChips tools={msg.tools ?? []} />
+                        <ToolChips
+                          tools={msg.tools ?? []}
+                          agentLabel={msg.agentLabel ?? agentLabelFor(msg.agent)}
+                        />
 
                         {msg.content ? (
                           <div>
@@ -954,9 +985,11 @@ export default function Chat() {
                                   className="mt-2 inline-flex items-center gap-2 text-xs font-medium text-ink-soft/75"
                                 >
                                   <Loader2 className="h-3.5 w-3.5 animate-spin text-terracotta" />
-                                  {(msg.tools?.length ?? 0) > 0
-                                    ? 'Revisando resultados y redactando…'
-                                    : 'Pensando…'}
+                                  {!(msg.agentLabel ?? msg.agent) && (msg.tools?.length ?? 0) === 0
+                                    ? 'Supervisor eligiendo agente…'
+                                    : (msg.tools?.length ?? 0) > 0
+                                      ? 'Revisando resultados y redactando…'
+                                      : 'Pensando…'}
                                 </p>
                               )}
                           </div>
@@ -966,9 +999,11 @@ export default function Chat() {
                             <span className="text-xs font-medium text-ink-soft/70">
                               {(msg.tools ?? []).some((t) => t.status === 'running')
                                 ? 'Ejecutando herramienta…'
-                                : (msg.tools?.length ?? 0) > 0
-                                  ? 'Revisando resultados y redactando…'
-                                  : 'Pensando…'}
+                                : !(msg.agentLabel ?? msg.agent) && (msg.tools?.length ?? 0) === 0
+                                  ? 'Supervisor eligiendo agente…'
+                                  : (msg.tools?.length ?? 0) > 0
+                                    ? 'Revisando resultados y redactando…'
+                                    : 'Pensando…'}
                             </span>
                           </div>
                         ) : (

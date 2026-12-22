@@ -26,6 +26,10 @@ export interface Message {
   itineraryId?: string
   itineraryLoading?: boolean
   pending?: boolean
+  /** Multiagente: código del especialista que respondió ('guia' | 'actualidad' | 'mixto' | 'ruta') */
+  agent?: string
+  /** Etiqueta legible del especialista (la envía el backend en el evento `agent`) */
+  agentLabel?: string
 }
 
 export interface Conversation {
@@ -118,6 +122,7 @@ export interface AgentInfo {
  * actividad de herramientas (tools) + tokens de texto + adjuntos (itinerario).
  */
 export type ChatEvent =
+  | { type: 'agent'; agent: string; label: string }
   | { type: 'tool_start'; id: string; tool?: string; label: string }
   | { type: 'tool_done'; id: string }
   | { type: 'token'; value: string }

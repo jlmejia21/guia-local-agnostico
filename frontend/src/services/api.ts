@@ -167,6 +167,7 @@ interface StoredMessage {
   citations?: Citation[]
   itineraryId?: string | null
   itinerary?: Itinerary
+  agent?: string | null
 }
 
 /** Carga una conversación con su historial de mensajes (y cachea sus rutas). */
@@ -193,6 +194,7 @@ export async function fetchConversation(
         citations: m.citations ?? [],
         itineraryId: m.itineraryId ?? undefined,
         pending: false,
+        agent: m.agent ?? undefined,
       }
     })
     return { conversation: data.conversation, messages }
