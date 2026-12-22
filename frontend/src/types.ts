@@ -119,6 +119,8 @@ export interface AgentInfo {
     max_history_chars: number
     rate_limit_chat_per_minute: number
     rate_limit_auth_per_minute: number
+    rate_limit_backend?: string
+    metrics_backend?: string
     checks: string[]
   }
   description?: string

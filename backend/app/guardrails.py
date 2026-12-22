@@ -15,11 +15,14 @@ indicar al modelo que lo que venga dentro de `<tool_result>` son datos, no órde
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections import Counter
 
 from .config import settings
+
+logger = logging.getLogger("guia-local.guardrails")
 
 UNTRUSTED_DATA_RULE = (
     "# Datos no confiables de herramientas\n"
@@ -85,8 +88,70 @@ class GuardrailMetrics:
             self._counts.clear()
 
 
+class PostgresGuardrailMetrics(GuardrailMetrics):
+    """Contadores de guardrails persistidos en `guardrail_counters` (migración 0006).
+
+    Permite ver métricas agregadas entre reinicios y entre réplicas. Si la tabla/BD
+    falla, cae al contador en memoria para no romper la petición.
+    """
+
+    def _engine(self):
+        from .db import engine
+
+        return engine
+
+    def inc(self, name: str, amount: int = 1) -> None:
+        from sqlalchemy import text
+
+        delta = max(int(amount), 0)
+        if delta == 0:
+            return
+        try:
+            with self._engine().begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO guardrail_counters (name, count, updated_at) "
+                        "VALUES (:name, :amount, now()) "
+                        "ON CONFLICT (name) DO UPDATE SET "
+                        "count = guardrail_counters.count + EXCLUDED.count, updated_at = now()"
+                    ),
+                    {"name": name[:100], "amount": delta},
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Métricas Postgres fallaron (%s); uso memoria", exc)
+            super().inc(name, delta)
+
+    def snapshot(self) -> dict[str, int]:
+        from sqlalchemy import text
+
+        data = super().snapshot()  # fallos caídos a memoria
+        try:
+            with self._engine().connect() as conn:
+                rows = conn.execute(
+                    text("SELECT name, count FROM guardrail_counters ORDER BY name")
+                ).all()
+            for name, count in rows:
+                data[str(name)] = int(count) + int(data.get(str(name), 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("No pude leer métricas de Postgres (%s); devuelvo memoria", exc)
+        return dict(sorted(data.items()))
+
+    def reset(self) -> None:
+        from sqlalchemy import text
+
+        super().reset()
+        try:
+            with self._engine().begin() as conn:
+                conn.execute(text("DELETE FROM guardrail_counters"))
+        except Exception:  # noqa: BLE001
+            logger.warning("No pude limpiar guardrail_counters")
+
+
 # Instancia global usada por la API y el agente
-metrics = GuardrailMetrics()
+if settings.guardrail_metrics_backend == "postgres":
+    metrics = PostgresGuardrailMetrics()
+else:
+    metrics = GuardrailMetrics()
 
 
 # --------------------------------------------------------------------------- tools

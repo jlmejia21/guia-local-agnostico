@@ -59,7 +59,7 @@ from .guardrails import (
     validate_chat_input,
 )
 from .itinerary import ItineraryFilter, normalize_itinerary
-from .ratelimit import SlidingWindowLimiter
+from .ratelimit import make_limiter
 from .models import Message, User, utcnow
 from .services import (
     conversation_detail,
@@ -110,9 +110,10 @@ AGENT_LABELS = {
     "seguridad": "Seguridad",
 }
 
-# Guardrail: rate limiting en memoria (una instancia de app). Ver app/ratelimit.py.
-_chat_limiter = SlidingWindowLimiter(settings.rate_limit_chat_per_minute, 60.0)
-_auth_limiter = SlidingWindowLimiter(settings.rate_limit_auth_per_minute, 60.0)
+# Guardrail: rate limiting según RATE_LIMIT_BACKEND (memory por defecto, postgres para
+# persistencia/multirréplica). Ver app/ratelimit.py.
+_chat_limiter = make_limiter(settings.rate_limit_chat_per_minute, 60.0)
+_auth_limiter = make_limiter(settings.rate_limit_auth_per_minute, 60.0)
 
 
 def _client_ip(request: Request) -> str:

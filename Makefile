@@ -2,20 +2,23 @@ SHELL := /bin/bash
 .PHONY: help setup db-up down migrate backend frontend build reset
 
 help:
-	@echo "Guía Local (agnóstico) — Paso 1: login y crear cuenta"
+	@echo "Guía Local (agnóstico) — comandos"
 	@echo ""
 	@echo "  make setup      Crea .venv e instala backend + frontend"
 	@echo "  make db-up      Levanta PostgreSQL/pgvector (5433) y SearXNG (8081)"
-	@echo "  make migrate    Aplica la migración (tabla users)"
-	@echo "  make backend    Uvicorn en http://127.0.0.1:8000"
-	@echo "  make frontend   Vite en http://localhost:5173"
+	@echo "  make migrate    Aplica las migraciones Alembic"
+	@echo "  make backend    Uvicorn en http://127.0.0.1:8010"
+	@echo "  make frontend   Vite en http://localhost:5173 (o 5174 si está ocupado)"
 	@echo "  make build      Build de producción del frontend"
-	@echo "  make down       Para el contenedor de PostgreSQL (conserva datos)"
+	@echo "  make down       Para los contenedores (conserva datos)"
 	@echo "  make reset      BORRA la BD local, la recrea y migra"
+	@echo "  make evals      Evals completas (checks + juez DeepSeek)"
+	@echo "  make evals-fast Evals solo con checks deterministas"
 	@echo ""
 	@echo "  Producción (docker-compose.prod.yml + .env.production):"
-	@echo "    make prod-deploy  build + migraciones + app + caddy (HTTPS)"
+	@echo "    make prod-deploy  pull/build + migraciones + app + caddy (HTTPS)"
 	@echo "    make prod-logs    logs de app y caddy"
+	@echo "    make prod-backup  pg_dump comprimido en backups/"
 	@echo "    make prod-down    detiene el stack de producción"
 
 setup:

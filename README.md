@@ -440,6 +440,16 @@ cd backend
   obligatoria, se reintenta con `tool_choice="required"`.
 - **Resultado actual**: `6/6 evals aprobadas` (checks deterministas + juez 4–5/5).
 
+### Fase 4 — Persistencia de guardrails (PostgreSQL)
+
+- `RATE_LIMIT_BACKEND=postgres` activa `PostgresSlidingWindowLimiter` (`ratelimit.py`): tabla
+  `rate_limit_hits` (migración `0006_guardrails_persistence`), advisory lock por clave y limpieza
+  periódica; válido para varias réplicas. Default `memory` para local/tests.
+- `GUARDRAIL_METRICS_BACKEND=postgres` activa `PostgresGuardrailMetrics` (`guardrails.py`): tabla
+  `guardrail_counters` (UPSERT atómico) para `GET /api/guardrails/stats` persistente entre
+  reinicios/réplicas. Si la BD falla, cae a contadores en memoria sin romper la petición.
+- `make help` actualizado (puerto 8010, evals, backup); migraciones hasta `0006`.
+
 ## Guardrails (Fase 1, deterministas)
 
 Sin proveedores externos; todo en `backend/app/guardrails.py`, `ratelimit.py`, `tools.py`, `agent.py` y `main.py`:

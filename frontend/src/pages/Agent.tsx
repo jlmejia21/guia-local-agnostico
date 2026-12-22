@@ -447,7 +447,7 @@ export default function Agent() {
 
             <div className="rounded-2xl border border-ink/10 bg-paper p-4">
               <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
-                Rate limiting (en memoria)
+                Rate limiting ({info.guardrails.rate_limit_backend ?? 'memory'})
               </p>
               <p className="mt-2 text-sm font-semibold text-ink">
                 Chat: {info.guardrails.rate_limit_chat_per_minute} mensajes/min por usuario
@@ -457,8 +457,10 @@ export default function Agent() {
               </p>
               <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
                 Al superar el límite: <code className="font-mono text-[11px]">429</code> +
-                cabecera <code className="font-mono text-[11px]">Retry-After</code>. Se reinicia al
-                reiniciar el backend; con varias réplicas haría falta Redis/Postgres.
+                cabecera <code className="font-mono text-[11px]">Retry-After</code>. Backend{' '}
+                <code className="font-mono text-[11px]">memory</code> (por proceso) o{' '}
+                <code className="font-mono text-[11px]">postgres</code> (persistente y compartido
+                entre réplicas).
               </p>
             </div>
 

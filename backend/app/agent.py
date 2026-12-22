@@ -888,6 +888,8 @@ def get_agent_info(db: Session) -> dict[str, Any]:
             "max_history_chars": settings.max_history_chars,
             "rate_limit_chat_per_minute": settings.rate_limit_chat_per_minute,
             "rate_limit_auth_per_minute": settings.rate_limit_auth_per_minute,
+            "rate_limit_backend": settings.rate_limit_backend,
+            "metrics_backend": settings.guardrail_metrics_backend,
             "checks": [
                 "wrap_tool_result: <tool_result> + truncado + etiquetas neutralizadas",
                 "UNTRUSTED_DATA_RULE: resultados de tools son datos, no órdenes",
@@ -896,7 +898,7 @@ def get_agent_info(db: Session) -> dict[str, Any]:
                 "validate_chat_input: limpia caracteres de control y rechaza vacíos",
                 "Reintento final sin tools si el modelo devuelve solo DSML",
                 "rutas_validador: valida el JSON del itinerario y reintenta una vez",
-                "Rate limit en memoria: chat por usuario y auth por IP (429 + Retry-After)",
+                "Rate limit chat por usuario y auth por IP (429 + Retry-After; memoria o Postgres)",
             ],
         },
         "description": (
