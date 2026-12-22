@@ -209,3 +209,20 @@ curl https://107.170.20.231.sslip.io/api/health
   y en el secreto cifrado de GitHub si se usa en CI. Si se filtra, rotarla en DeepSeek y
   actualizar `.env.production` + `./scripts/deploy.sh`.
 - HTTPS automático con Caddy (Let's Encrypt).
+
+
+## 9. Variables de entorno de producción (`.env.production`)
+
+Ubicación en el Droplet: `/root/guia-local-agnostico/.env.production` (chmod 600, fuera de git).
+Los secretos nunca se muestran en la UI ni en logs.
+
+| Grupo | Variables | Significado |
+|---|---|---|
+| Red | `DOMAIN`, `PORT=8000`, `APP_IMAGE`, `CORS_ORIGINS` | Dominio para Caddy/HTTPS, puerto interno de FastAPI, imagen GHCR a desplegar y orígenes CORS permitidos |
+| Base de datos | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `DATABASE_URL` | Credenciales del contenedor `db` (pgvector) y cadena de conexión SQLAlchemy usando el host interno `db:5432` |
+| Auth | `AUTH_SECRET`, `AUTH_TOKEN_TTL_HOURS=168` | Firma de JWT HS256 (scrypt para contraseñas) y duración de sesión (7 días) |
+| Modelo | `LLM_BASE_URL=https://api.deepseek.com`, `LLM_API_KEY`, `LLM_MODEL=deepseek-flash`, `LLM_TIMEOUT_SECONDS=120`, `AGENT_NAME` | Endpoint OpenAI-compatible, API key de DeepSeek, modelo, timeout y nombre del agente |
+| Búsqueda web / RAG | `SEARXNG_URL=http://searxng:8080`, `WEB_SEARCH_MAX_RESULTS=5`, `WEB_SEARCH_DDG_FALLBACK=true`, `EMBEDDINGS_MODEL`, `EMBEDDINGS_CACHE_DIR=/app/data/fastembed`, `RAG_TOP_K=6`, `RAG_CHUNK_CHARS=900`, `RAG_CHUNK_OVERLAP=150` | SearXNG interno y respaldo DuckDuckGo; modelo/caché de embeddings ONNX y parámetros de chunks |
+| Guardrails | `MAX_TOKENS_*`, `MAX_HISTORY_CHARS=16000`, `MAX_OUTPUT_CHARS=8000`, `MAX_TOOL_RESULT_CHARS=3500`, `RATE_LIMIT_CHAT_PER_MINUTE=12`, `RATE_LIMIT_AUTH_PER_MINUTE=10`, `RATE_LIMIT_BACKEND=postgres`, `GUARDRAIL_METRICS_BACKEND=postgres` | Límites por agente/contexto/tools, rate limit por usuario/IP y persistencia en PostgreSQL (`rate_limit_hits`, `guardrail_counters`, migración 0006) |
+
+GitHub Actions guarda aparte sus secrets (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_APP_DIR`, `VPS_PORT`).

@@ -262,6 +262,64 @@ const DB_DECISIONS = [
   },
 ]
 
+const ENV_GROUPS: { title: string; items: { name: string; value: string; meaning: string }[] }[] = [
+  {
+    title: 'Aplicación y red',
+    items: [
+      { name: 'DOMAIN', value: '107.170.20.231.sslip.io', meaning: 'Dominio público que usa Caddy para HTTPS automático (temporal sslip.io; se cambia por dominio propio).' },
+      { name: 'PORT', value: '8000', meaning: 'Puerto interno de FastAPI dentro del contenedor app; Caddy hace de proxy a app:8000.' },
+      { name: 'APP_IMAGE', value: 'ghcr.io/jlmejia21/guia-local-agnostico:latest', meaning: 'Imagen Docker que descarga deploy.sh desde GHCR (la publica GitHub Actions en cada push a main).' },
+      { name: 'CORS_ORIGINS', value: 'https://107.170.20.231.sslip.io', meaning: 'Orígenes permitidos para la API; en producción es el mismo dominio del frontend.' },
+    ],
+  },
+  {
+    title: 'Base de datos',
+    items: [
+      { name: 'POSTGRES_USER / POSTGRES_DB', value: 'guia / guia_local', meaning: 'Usuario y base del contenedor PostgreSQL/pgvector.' },
+      { name: 'POSTGRES_PASSWORD', value: 'secreto (no se muestra)', meaning: 'Contraseña del contenedor Postgres; se guarda solo en .env.production (chmod 600).' },
+      { name: 'DATABASE_URL', value: 'postgresql+psycopg://guia:•••@db:5432/guia_local', meaning: 'Cadena de conexión de SQLAlchemy; usa el host interno db de la red Docker.' },
+    ],
+  },
+  {
+    title: 'Autenticación propia',
+    items: [
+      { name: 'AUTH_SECRET', value: 'secreto (no se muestra)', meaning: 'Clave para firmar/verificar los JWT HS256 de sesión; cambiarla invalida las sesiones activas.' },
+      { name: 'AUTH_TOKEN_TTL_HOURS', value: '168 (7 días)', meaning: 'Duración del token de sesión emitido en login/registro.' },
+    ],
+  },
+  {
+    title: 'Modelo (DeepSeek)',
+    items: [
+      { name: 'LLM_BASE_URL', value: 'https://api.deepseek.com', meaning: 'Endpoint compatible OpenAI del proveedor del modelo.' },
+      { name: 'LLM_API_KEY', value: 'secreto (no se muestra)', meaning: 'API key de DeepSeek; solo vive en backend/.env local y .env.production del VPS.' },
+      { name: 'LLM_MODEL', value: 'deepseek-flash', meaning: 'Modelo usado por supervisor, especialistas y juez de evals.' },
+      { name: 'LLM_TIMEOUT_SECONDS', value: '120', meaning: 'Timeout por llamada al modelo.' },
+      { name: 'AGENT_NAME', value: 'guia-local', meaning: 'Nombre visible del agente en /api/health y /api/agent.' },
+    ],
+  },
+  {
+    title: 'Búsqueda web y RAG local',
+    items: [
+      { name: 'SEARXNG_URL', value: 'http://searxng:8080', meaning: 'URL interna de SearXNG para web_search (servicio de la red Docker, sin puerto público).' },
+      { name: 'WEB_SEARCH_MAX_RESULTS', value: '5', meaning: 'Número máximo de resultados web por búsqueda.' },
+      { name: 'WEB_SEARCH_DDG_FALLBACK', value: 'true', meaning: 'Si SearXNG falla, intenta el HTML de DuckDuckGo como respaldo.' },
+      { name: 'EMBEDDINGS_MODEL', value: 'paraphrase-multilingual-MiniLM-L12-v2', meaning: 'Modelo ONNX local (CPU, 384 dims) para embeddings de file_search.' },
+      { name: 'EMBEDDINGS_CACHE_DIR', value: '/app/data/fastembed', meaning: 'Volumen persistente donde se cachea el modelo de embeddings (no se redescarga).' },
+      { name: 'RAG_TOP_K / RAG_CHUNK_CHARS / RAG_CHUNK_OVERLAP', value: '6 / 900 / 150', meaning: 'Fragmentos recuperados, tamaño de chunk y solape al indexar la guía PDF.' },
+    ],
+  },
+  {
+    title: 'Guardrails',
+    items: [
+      { name: 'MAX_TOKENS_*', value: '80–2400 por agente', meaning: 'Tope de tokens de salida por nodo (supervisor 80, guía/actualidad 450, mixto 600, investigador 900, redactor 2400, alcance 160, seguridad 140).' },
+      { name: 'MAX_HISTORY_CHARS / MAX_OUTPUT_CHARS / MAX_TOOL_RESULT_CHARS', value: '16000 / 8000 / 3500', meaning: 'Topes de contexto del historial, salida visible y resultado de cada tool.' },
+      { name: 'RATE_LIMIT_CHAT_PER_MINUTE / AUTH_PER_MINUTE', value: '12 / 10', meaning: 'Máximo de mensajes por usuario/minuto en chat y de intentos por IP/minuto en login/registro (429 + Retry-After).' },
+      { name: 'RATE_LIMIT_BACKEND', value: 'postgres', meaning: 'Dónde se guardan los hits del rate limit: postgres (tabla rate_limit_hits, compartido entre réplicas) o memory (local/tests).' },
+      { name: 'GUARDRAIL_METRICS_BACKEND', value: 'postgres', meaning: 'Dónde se guardan los contadores de /api/guardrails/stats: postgres (tabla guardrail_counters) o memory.' },
+    ],
+  },
+]
+
 function StatusPill({ status }: { status: Status }) {
   const meta = STATUS_META[status]
   return (
@@ -428,6 +486,60 @@ export default function Sistema() {
 
         <p className="mt-4 text-xs text-ink-soft/70">
           Detalle completo en <code className="font-mono text-[11px]">docs/SERVIDOR.md</code> del repositorio.
+        </p>
+      </section>
+
+      {/* Variables de entorno del servidor */}
+      <section className="animate-fade-up mt-6 rounded-3xl border border-ink/10 bg-cream p-5 shadow-[0_24px_50px_-36px_rgba(27,42,35,0.55)] sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-terracotta">
+              <Server className="h-3.5 w-3.5" />
+              Variables de entorno del servidor
+            </p>
+            <h2 className="mt-2 font-display text-2xl font-semibold tracking-tight text-ink">
+              Configuración de producción y qué significa cada variable
+            </h2>
+            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
+              Viven solo en <code className="font-mono text-[12px]">/root/guia-local-agnostico/.env.production</code>{' '}
+              del Droplet (permisos <code className="font-mono text-[12px]">600</code>, fuera de git). Los
+              valores marcados como <em>secreto</em> no se muestran en la interfaz. Para aplicar cambios:
+              editar el archivo y ejecutar <code className="font-mono text-[12px]">./scripts/deploy.sh</code>.
+            </p>
+          </div>
+          <span className="rounded-full border border-forest/20 bg-forest/10 px-3 py-1 text-[11px] font-semibold text-forest">
+            .env.production
+          </span>
+        </div>
+
+        <div className="mt-5 grid gap-3 md:grid-cols-2">
+          {ENV_GROUPS.map((group) => (
+            <div key={group.title} className="rounded-2xl border border-ink/10 bg-paper p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-terracotta">
+                {group.title}
+              </p>
+              <ul className="mt-2.5 space-y-2.5">
+                {group.items.map((item) => (
+                  <li key={item.name} className="text-[12px] leading-relaxed">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <code className="font-mono text-[11.5px] font-semibold text-ink">{item.name}</code>
+                      <span className="break-all font-mono text-[11px] text-ink-soft/80">= {item.value}</span>
+                    </div>
+                    <p className="mt-0.5 text-ink-soft/80">{item.meaning}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+
+        <p className="mt-4 text-xs text-ink-soft/70">
+          Además, GitHub Actions guarda sus propios secrets (<code className="font-mono text-[11px]">VPS_HOST</code>,{' '}
+          <code className="font-mono text-[11px]">VPS_USER</code>,{' '}
+          <code className="font-mono text-[11px]">VPS_SSH_KEY</code>,{' '}
+          <code className="font-mono text-[11px]">VPS_APP_DIR</code>,{' '}
+          <code className="font-mono text-[11px]">VPS_PORT</code>) para el deploy por SSH. La API key de DeepSeek
+          no se expone en el frontend; si se filtra, se rota y se actualiza en <code className="font-mono text-[11px]">.env.production</code>.
         </p>
       </section>
 

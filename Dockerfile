@@ -33,6 +33,7 @@ COPY --from=web /web/dist ./static
 ENV STATIC_DIR=/app/static \
     INSTRUCTIONS_PATH=/app/knowledge/instructions.md \
     GUIDE_PDF_PATH=/app/knowledge/guia-local-lima.pdf \
+    AGENTS_DIR=/app/knowledge/agents \
     EMBEDDINGS_CACHE_DIR=/app/data/fastembed \
     PORT=8000
 EXPOSE 8000

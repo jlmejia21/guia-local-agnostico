@@ -29,9 +29,16 @@ class Settings:
     instructions_path: Path = Path(
         _env("INSTRUCTIONS_PATH") or str(REPO_DIR / "knowledge" / "instructions.md")
     ).expanduser()
-    # Prompts por especialista del multiagente (guia.md, actualidad.md, ...)
+    # Prompts por especialista del multiagente (guia.md, actualidad.md, ...).
+    # En Docker el proyecto se copia a /app (REPO_DIR=/), así que si REPO_DIR/knowledge
+    # no existe usamos BASE_DIR/knowledge (=/app/knowledge). AGENTS_DIR lo puede sobrescribir.
     agents_dir: Path = Path(
-        _env("AGENTS_DIR") or str(REPO_DIR / "knowledge" / "agents")
+        _env("AGENTS_DIR")
+        or str(
+            (REPO_DIR / "knowledge" / "agents")
+            if (REPO_DIR / "knowledge" / "agents").is_dir()
+            else (BASE_DIR / "knowledge" / "agents")
+        )
     ).expanduser()
 
     # --- Búsqueda web (SearXNG self-hosted; sin API key) ---
