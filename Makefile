@@ -28,7 +28,7 @@ migrate:
 	cd backend && ../.venv/bin/alembic upgrade head
 
 backend:
-	cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8000
+	cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8010
 
 frontend:
 	cd frontend && pnpm dev
