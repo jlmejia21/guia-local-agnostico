@@ -93,7 +93,9 @@ export default function Agent() {
 
   const agentList = info?.agents ?? []
   const selected = agentList.find((a) => a.name === selectedAgent) ?? agentList[0]
-  const activePrompt = selected?.prompt ?? info?.instructions ?? ''
+  // Si el backend ya devuelve el equipo, usamos SOLO el prompt del subagente elegido
+  // (nunca el del supervisor como respaldo, para no mostrar un texto equivocado).
+  const activePrompt = selected ? (selected.prompt ?? '') : (info?.instructions ?? '')
 
   useEffect(() => {
     let cancelled = false

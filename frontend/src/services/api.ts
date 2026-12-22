@@ -239,7 +239,7 @@ export async function fetchAgentInfo(): Promise<AgentInfo | null> {
   try {
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), 8000)
-    const res = await fetch(`${API_BASE}/api/agent`, { signal: controller.signal })
+    const res = await fetch(`${API_BASE}/api/agent`, { signal: controller.signal, cache: 'no-store' })
     window.clearTimeout(timer)
     if (!res.ok) return null
     return (await res.json()) as AgentInfo
