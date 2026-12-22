@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Despliegue/actualización en un VPS o VM (Docker Compose + Caddy).
+# - Si .env.production define APP_IMAGE (CI/CD): descarga la imagen del registry.
+# - Si no: construye la imagen en el propio servidor.
 # Uso: ./scripts/deploy.sh
 set -euo pipefail
 
@@ -13,8 +15,15 @@ if [ ! -f .env.production ]; then
   exit 1
 fi
 
-echo "==> Construyendo imagen de la app (frontend + backend)…"
-"${COMPOSE[@]}" build app
+APP_IMAGE="$(grep -E '^APP_IMAGE=' .env.production | tail -1 | cut -d= -f2- | tr -d '"' | tr -d '\r' || true)"
+
+if [ -n "$APP_IMAGE" ]; then
+  echo "==> Descargando imagen $APP_IMAGE desde el registry…"
+  "${COMPOSE[@]}" pull app
+else
+  echo "==> Construyendo imagen de la app (frontend + backend)…"
+  "${COMPOSE[@]}" build app
+fi
 
 echo "==> Levantando PostgreSQL/pgvector y SearXNG…"
 "${COMPOSE[@]}" up -d db searxng

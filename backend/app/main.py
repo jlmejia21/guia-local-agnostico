@@ -34,7 +34,8 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -531,3 +532,27 @@ def get_itinerary(
 def get_agent(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Ficha del agente para la página /agente (modelo, proveedor, instrucciones, tools)."""
     return agent.get_agent_info(db)
+
+
+# --------------------------------------------------------------------------- frontend estático (SPA)
+# En el contenedor Docker, FastAPI sirve el build de React en /app/static (mismo origen que /api).
+# En desarrollo local no existe `static/` y el frontend corre aparte en Vite (localhost:5174).
+
+_static_dir = settings.static_dir
+if _static_dir.is_dir():
+    _assets_dir = _static_dir / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=_assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> Response:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="No encontrado")
+        candidate = (_static_dir / full_path).resolve()
+        try:
+            candidate.relative_to(_static_dir.resolve())
+        except ValueError:
+            raise HTTPException(status_code=404, detail="No encontrado") from None
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_static_dir / "index.html")

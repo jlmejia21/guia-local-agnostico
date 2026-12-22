@@ -17,6 +17,9 @@ services:
       - caddy_config:/config
 
   app:
+    # En el VPS con CI/CD: APP_IMAGE=ghcr.io/usuario/repo:latest (se descarga del registry).
+    # En despliegue manual sin APP_IMAGE: se construye localmente con `build`.
+    image: ${APP_IMAGE:-guia-local-agnostico:local}
     build:
       context: .
       dockerfile: Dockerfile

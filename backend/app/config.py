@@ -61,6 +61,9 @@ class Settings:
         ]
     )
 
+    # --- Frontend estático (en el contenedor: React compilado en /app/static) ---
+    static_dir: Path = Path(_env("STATIC_DIR") or str(BASE_DIR / "static")).expanduser()
+
     # --- Base de datos ---
     database_url: str = _env(
         "DATABASE_URL", "postgresql+psycopg://guia:guia@localhost:5433/guia_local"

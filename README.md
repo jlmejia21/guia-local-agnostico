@@ -315,6 +315,49 @@ Comandos útiles: `make prod-deploy`, `make prod-logs`, `make prod-backup`, `mak
 El frontend compilado se sirve en `/` y la API en `/api` desde el mismo contenedor `app`;
 Caddy es el único que publica 80/443 y pone HTTPS automático.
 
+## CI/CD con GitHub Actions
+
+Workflows en `.github/workflows/`:
+
+- **`ci.yml`** (push a `main`, pull requests y reutilizable):
+  - `frontend`: `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm build`.
+  - `backend`: instala dependencias, `compileall` y `pytest` (7 tests unitarios de scrypt/JWT y del filtro/normalizador de itinerarios).
+  - `docker`: valida `docker-compose.prod.yml` y construye la imagen con caché de GitHub Actions.
+- **`deploy.yml`** (push a `main` o manual):
+  1. Ejecuta `ci` (reutiliza `ci.yml`).
+  2. Construye la imagen y la publica en **GHCR**: `ghcr.io/<usuario>/<repo>:latest` y `:<sha>`.
+  3. Entra por SSH al VPS, hace `git pull --ff-only` en `VPS_APP_DIR` y ejecuta
+     `./scripts/deploy.sh` (que con `APP_IMAGE` descarga la imagen, aplica migraciones y
+     levanta `db`, `searxng`, `app` y `caddy`).
+
+### Activarlo (una sola vez)
+
+1. Subir el repo a GitHub (rama `main`).
+2. En el VPS, dejar el repo clonado en `VPS_APP_DIR` y con `.env.production`:
+   ```env
+   APP_IMAGE=ghcr.io/tu-usuario/tu-repo:latest
+   DOMAIN=app.tudominio.com
+   # ...resto de variables
+   ```
+   Si el repo/paquete es privado, en el VPS hacer login una vez en GHCR con un PAT
+   (`read:packages`): `echo PAT | docker login ghcr.io -u tu-usuario --password-stdin`.
+   Si el repo es público, pon el paquete GHCR como público y no hace falta login.
+3. En GitHub → Settings → Secrets and variables → Actions, crear:
+
+   | Secret | Ejemplo |
+   |---|---|
+   | `VPS_HOST` | IP o hostname del VPS |
+   | `VPS_USER` | `ubuntu` / `deploy` |
+   | `VPS_SSH_KEY` | clave privada SSH (sin passphrase o con ssh-agent) |
+   | `VPS_APP_DIR` | `/home/ubuntu/guia-local-agnostico` |
+   | `VPS_PORT` | `22` (opcional) |
+
+4. Hacer push a `main`: se ejecuta CI → build/push a GHCR → deploy en el VPS.
+5. Probar cambios en un PR: solo corre CI (no despliega).
+
+> `deploy.sh` también funciona sin CI/CD: si `APP_IMAGE` está comentado en
+> `.env.production`, construye la imagen en el propio VPS.
+
 ## Siguientes pasos
 
 1. ~~Frontend (interfaces)~~ ✅
