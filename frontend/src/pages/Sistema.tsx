@@ -177,11 +177,11 @@ const FLOW = [
 
 const PHASES = [
   { n: 'Fase 0', label: 'Frontend con datos simulados', state: 'done' },
-  { n: 'Fase 1', label: 'Backend FastAPI + streaming SSE', state: 'done' },
-  { n: 'Fase 2', label: 'Historial en PostgreSQL', state: 'done' },
-  { n: 'Fase 3', label: 'Login propio con JWT', state: 'done' },
-  { n: 'Fase 4', label: 'Agente agnóstico + RAG local de la guía', state: 'done' },
-  { n: 'Fase 5', label: 'Despliegue con Docker Compose', state: 'next' },
+  { n: 'Fase 1', label: 'Login propio con JWT y crear cuenta', state: 'done' },
+  { n: 'Fase 2', label: 'Conversaciones + historial + SSE', state: 'done' },
+  { n: 'Fase 3', label: 'Agente agnóstico: LLM en streaming', state: 'done' },
+  { n: 'Fase 4', label: 'Tools: file_search (pgvector) y web_search (SearXNG)', state: 'next' },
+  { n: 'Fase 5', label: 'Rutas estructuradas + despliegue Docker', state: 'next' },
 ] as const
 
 const PRACTICES = [

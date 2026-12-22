@@ -7,6 +7,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+REPO_DIR = BASE_DIR.parent
+load_dotenv(REPO_DIR / ".env")
 load_dotenv(BASE_DIR / ".env", override=True)
 
 
@@ -16,11 +18,35 @@ def _env(name: str, default: str = "") -> str:
 
 @dataclass
 class Settings:
-    # --- Modelo (se usará en el paso del agente; todavía no se llama) ---
+    # --- Modelo (cualquier API compatible con OpenAI: OpenRouter, Ollama, vLLM…) ---
     llm_base_url: str = _env("LLM_BASE_URL", "https://openrouter.ai/api/v1")
     llm_api_key: str = _env("LLM_API_KEY")
     llm_model: str = _env("LLM_MODEL", "deepseek/deepseek-v4.1-flash-1214")
+    llm_timeout_seconds: float = float(_env("LLM_TIMEOUT_SECONDS", "120") or "120")
+    llm_app_name: str = _env("LLM_APP_NAME", "guia-local")
+    llm_app_url: str = _env("LLM_APP_URL", "http://localhost:5174")
     agent_name: str = _env("AGENT_NAME", "guia-local")
+    instructions_path: Path = Path(
+        _env("INSTRUCTIONS_PATH") or str(REPO_DIR / "knowledge" / "instructions.md")
+    ).expanduser()
+
+    # --- Búsqueda web (SearXNG self-hosted; sin API key) ---
+    searxng_url: str = _env("SEARXNG_URL", "http://localhost:8081").rstrip("/")
+    web_search_max_results: int = int(_env("WEB_SEARCH_MAX_RESULTS", "5") or "5")
+    # Si SearXNG falla, se intenta el HTML de DuckDuckGo antes de rendirse
+    web_search_ddg_fallback: bool = _env("WEB_SEARCH_DDG_FALLBACK", "true").lower() != "false"
+
+    # --- RAG local (PDF + embeddings ONNX en CPU, sin API externa) ---
+    guide_pdf_path: Path = Path(
+        _env("GUIDE_PDF_PATH") or str(REPO_DIR / "knowledge" / "guia-local-lima.pdf")
+    ).expanduser()
+    embeddings_model: str = _env(
+        "EMBEDDINGS_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    )
+    embeddings_cache_dir: str = _env("EMBEDDINGS_CACHE_DIR") or str(BASE_DIR / "data" / "fastembed")
+    rag_top_k: int = int(_env("RAG_TOP_K", "6") or "6")
+    rag_chunk_chars: int = int(_env("RAG_CHUNK_CHARS", "900") or "900")
+    rag_chunk_overlap: int = int(_env("RAG_CHUNK_OVERLAP", "150") or "150")
 
     # --- Servidor ---
     host: str = _env("HOST", "127.0.0.1")

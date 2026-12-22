@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: guia-local-agnostico-db
     restart: unless-stopped
     environment:
@@ -16,6 +16,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: guia-local-agnostico-searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_BASE_URL: http://localhost:${SEARXNG_PORT:-8081}/
+    ports:
+      - "${SEARXNG_PORT:-8081}:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
 
 volumes:
   guia_local_agnostico_pgdata:

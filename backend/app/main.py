@@ -1,29 +1,45 @@
-"""API del backend de Guía Local (Paso 1: login y crear cuenta).
+"""API del backend de Guía Local (Paso 3: agente LLM agnóstico en streaming).
 
 Expone:
   GET    /api/health
-  POST   /api/auth/register   -> crea la cuenta y devuelve un JWT
-  POST   /api/auth/login      -> valida email + contraseña y devuelve un JWT
-  GET    /api/me              -> usuario de la sesión (requiere Bearer token)
+  POST   /api/auth/register
+  POST   /api/auth/login
+  GET    /api/me
+  GET    /api/conversations              (historial del usuario)
+  POST   /api/conversations              (crear conversación)
+  GET    /api/conversations/{id}         (conversación + mensajes)
+  PATCH  /api/conversations/{id}         (renombrar)
+  DELETE /api/conversations/{id}         (soft delete)
+  POST   /api/chat/stream                -> SSE (agente LLM + historial)
+  GET    /api/agent                      (ficha del agente y del modelo)
+
+El modelo se llama con cualquier API compatible con OpenAI (OpenRouter, Ollama,
+vLLM…). Las tools file_search y web_search se añaden en el Paso 4.
 
 Ejecutar en local:
-  cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8000
+  cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8010
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import time
+import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import agent
+from .agent import AgentError, provider_name
 from .auth import (
     authenticate_user,
     create_access_token,
@@ -32,13 +48,21 @@ from .auth import (
     normalize_email,
 )
 from .config import settings
-from .db import get_db
-from .models import User, utcnow
+from .db import SessionLocal, get_db
+from .models import Conversation, Message, User, utcnow
+from .services import (
+    conversation_detail,
+    conversation_to_dict,
+    create_conversation,
+    get_owned_conversation,
+    list_conversations,
+    soft_delete_conversation,
+)
 
 logger = logging.getLogger("guia-local")
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-app = FastAPI(title="Guía Local API", version="0.1.0")
+app = FastAPI(title="Guía Local API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -47,6 +71,25 @@ app.add_middleware(
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _friendly_error(exc: Exception) -> str:
+    """Traduce errores técnicos del modelo a mensajes entendibles para el chat."""
+    msg = str(exc)
+    low = msg.lower()
+    if isinstance(exc, AgentError):
+        if "api_key" in low or "falta" in low and "config" in low or "llm_" in low:
+            return (
+                "Falta configurar el modelo en backend/.env "
+                "(LLM_BASE_URL, LLM_MODEL y LLM_API_KEY)."
+            )
+    if "rate limit" in low or "429" in low or "too many requests" in low:
+        return "El modelo alcanzó su límite de peticiones. Espera unos segundos e inténtalo de nuevo."
+    if "api key" in low or "unauthorized" in low or "401" in low:
+        return "La API key del modelo no es válida. Revisa LLM_API_KEY en backend/.env."
+    if "connection" in low or "timeout" in low or "connect" in low:
+        return "No pude conectar con el modelo. Revisa LLM_BASE_URL y tu conexión."
+    return "No pude obtener respuesta del agente. Revisa los logs del backend."
 
 
 # --------------------------------------------------------------------------- modelos de entrada
@@ -63,24 +106,24 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class ConversationCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    conversationId: str = Field(min_length=1, max_length=80)
+
+
 def _public_user(user: User) -> dict[str, Any]:
     return {"id": str(user.id), "email": user.email, "displayName": user.display_name}
 
 
-# --------------------------------------------------------------------------- rutas
-
-
-@app.get("/api/health")
-def health(db: Session = Depends(get_db)) -> JSONResponse:
-    try:
-        db.execute(text("SELECT 1"))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Health check BD falló: %s", exc)
-        return JSONResponse(
-            status_code=503,
-            content={"status": "error", "detail": "La base de datos no responde."},
-        )
-    return JSONResponse({"status": "ok", "database": "ok", "step": "auth"})
+# --------------------------------------------------------------------------- auth
 
 
 @app.post("/api/auth/register", status_code=201)
@@ -115,7 +158,6 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> dict[st
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Inicia sesión: comprueba el hash scrypt y devuelve un JWT."""
     user = authenticate_user(db, payload.email, payload.password)
     if user is None:
         raise HTTPException(status_code=401, detail="Email o contraseña incorrectos.")
@@ -124,11 +166,212 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any
 
 @app.get("/api/me")
 def get_me(user: User = Depends(get_current_user)) -> dict[str, Any]:
-    """Usuario autenticado. Si el token falta/caduca/está mal firmado -> 401."""
     return _public_user(user)
 
 
+# --------------------------------------------------------------------------- health
+
+
+@app.get("/api/health")
+def health(db: Session = Depends(get_db)) -> JSONResponse:
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Health check BD falló: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "detail": "La base de datos no responde."},
+        )
+    if "openrouter.ai" in settings.llm_base_url and not settings.llm_api_key:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "detail": "Falta LLM_API_KEY en backend/.env (o cambia LLM_BASE_URL a Ollama/vLLM local).",
+            },
+        )
+    return JSONResponse(
+        {
+            "status": "ok",
+            "database": "ok",
+            "step": "agent",
+            "agent": settings.agent_name,
+            "llmModel": settings.llm_model,
+            "llmProvider": provider_name(settings.llm_base_url),
+        }
+    )
+
+
+# --------------------------------------------------------------------------- conversaciones
+
+
 @app.get("/api/conversations")
-def get_conversations(user: User = Depends(get_current_user)) -> list[dict[str, Any]]:
-    """Todavía no hay conversaciones: se implementan en el siguiente paso."""
-    return []
+def get_conversations(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[dict[str, Any]]:
+    return [conversation_to_dict(c) for c in list_conversations(db, user.id)]
+
+
+@app.post("/api/conversations", status_code=201)
+def post_conversation(
+    payload: ConversationCreate | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    conv = create_conversation(db, user.id, payload.title if payload else None)
+    return conversation_to_dict(conv)
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    conv = get_owned_conversation(db, user.id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversación no encontrada")
+    return conversation_detail(db, conv)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def patch_conversation(
+    conversation_id: str,
+    payload: ConversationUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    conv = get_owned_conversation(db, user.id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversación no encontrada")
+    conv.title = payload.title.strip()
+    conv.updated_at = utcnow()
+    db.commit()
+    db.refresh(conv)
+    return conversation_to_dict(conv)
+
+
+@app.delete("/api/conversations/{conversation_id}", status_code=204)
+def delete_conversation(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    conv = get_owned_conversation(db, user.id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversación no encontrada")
+    soft_delete_conversation(db, conv)
+    return Response(status_code=204)
+
+
+# --------------------------------------------------------------------------- chat (SSE)
+
+
+def sse(event: dict[str, Any]) -> str:
+    """Formatea un evento como Server-Sent Events: `data: {...}\\n\\n`."""
+    return f"data: {json.dumps(event, ensure_ascii=False, separators=(',', ':'))}\n\n"
+
+
+def chat_event_stream(
+    message: str, conversation_id: uuid.UUID, user_id: uuid.UUID
+) -> Iterator[str]:
+    """Guarda el mensaje del usuario, emite la respuesta por SSE y guarda la del asistente."""
+    db = SessionLocal()
+    started = time.perf_counter()
+    chunks: list[str] = []
+    saved = False
+    response_id: str | None = None
+    try:
+        conv = get_owned_conversation(db, user_id, conversation_id)
+        if conv is None:
+            yield sse({"type": "error", "message": "La conversación no existe o no es tuya."})
+            return
+
+        def save_assistant(status: str) -> None:
+            nonlocal saved
+            if saved:
+                return
+            saved = True
+            content = "".join(chunks)
+            if not content and status == "interrupted":
+                return
+            db.add(
+                Message(
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content=content,
+                    status=status,
+                    tools=[],
+                    citations=[],
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            )
+            conv.updated_at = utcnow()
+            db.commit()
+
+        # 1) Guardar el mensaje del usuario antes de llamar al modelo
+        db.add(Message(conversation_id=conv.id, role="user", content=message, status="complete"))
+        conv.updated_at = utcnow()
+        db.commit()
+
+        # 2) Llamar al agente (LLM en streaming) y reenviar sus tokens por SSE
+        try:
+            for event in agent.stream_chat(db, conv.id):
+                etype = event.get("type")
+                if etype == "token":
+                    value = str(event.get("value") or "")
+                    chunks.append(value)
+                    yield sse({"type": "token", "value": value})
+                elif etype == "response_id":
+                    response_id = str(event.get("value") or "") or None
+        except Exception as exc:  # configuración, cuota, red…
+            logger.exception("Error llamando al agente: %s", exc)
+            save_assistant("error")
+            yield sse({"type": "error", "message": _friendly_error(exc)})
+            return
+
+        # 3) Guardar el mensaje del asistente y cerrar el stream
+        if response_id:
+            logger.info("respuesta LLM id=%s conv=%s", response_id, conv.id)
+        save_assistant("complete")
+        yield sse({"type": "done"})
+
+    except GeneratorExit:
+        # El cliente pulsó «Detener» o cerró la pestaña: guardamos lo recibido
+        try:
+            save_assistant("interrupted")
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo guardar el mensaje interrumpido")
+        raise
+    finally:
+        db.close()
+
+
+@app.post("/api/chat/stream")
+def chat_stream(
+    request: ChatRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    conv = get_owned_conversation(db, user.id, request.conversationId)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversación no encontrada")
+    logger.info("chat/stream conv=%s user=%s chars=%s", conv.id, user.id, len(request.message))
+    return StreamingResponse(
+        chat_event_stream(request.message, conv.id, user.id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# --------------------------------------------------------------------------- ficha del agente
+
+
+@app.get("/api/agent")
+def get_agent() -> dict[str, Any]:
+    """Ficha del agente para la página /agente (modelo, proveedor, instrucciones, tools)."""
+    return agent.get_agent_info()
