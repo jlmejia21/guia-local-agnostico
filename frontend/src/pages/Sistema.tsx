@@ -523,13 +523,7 @@ export default function Sistema() {
                     <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-soft/65">
                       {phase.n}
                     </p>
-                    <p
-                      className={`text-sm font-medium ${
-                        phase.state === 'next' ? 'text-ink-soft/70' : 'text-ink'
-                      }`}
-                    >
-                      {phase.label}
-                    </p>
+                    <p className="text-sm font-medium text-ink">{phase.label}</p>
                   </div>
                 </li>
               ))}
