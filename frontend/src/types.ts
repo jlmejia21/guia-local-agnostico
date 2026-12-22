@@ -111,6 +111,16 @@ export interface AgentInfo {
   instructions: string
   tools: AgentTool[]
   agents?: { name: string; role: string; prompt?: string }[]
+  guardrails?: {
+    node_max_tokens: Record<string, number>
+    tool_budgets: Record<string, number>
+    max_output_chars: number
+    max_tool_result_chars: number
+    max_history_chars: number
+    rate_limit_chat_per_minute: number
+    rate_limit_auth_per_minute: number
+    checks: string[]
+  }
   description?: string
   createdAt?: string
   projectEndpoint?: string

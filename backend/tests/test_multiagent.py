@@ -107,6 +107,12 @@ def test_get_agent_info_exposes_all_agent_prompts(monkeypatch):
     for item in info["agents"]:
         assert len(item.get("prompt", "")) > 40
         assert item.get("role")
+    guardrails = info["guardrails"]
+    assert guardrails["node_max_tokens"]["supervisor"] <= 150
+    assert guardrails["tool_budgets"]["actualidad_agent"] == 1
+    assert guardrails["rate_limit_chat_per_minute"] >= 1
+    assert guardrails["max_tool_result_chars"] > 0
+    assert len(guardrails["checks"]) >= 5
 
 
 def test_specialist_prompts_exist_and_load():

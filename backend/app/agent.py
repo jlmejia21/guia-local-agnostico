@@ -809,6 +809,24 @@ def get_agent_info(db: Session) -> dict[str, Any]:
                 "provider": "SearXNG" if settings.searxng_url else "DuckDuckGo",
             },
         ],
+        "guardrails": {
+            "node_max_tokens": NODE_MAX_TOKENS,
+            "tool_budgets": TOOL_BUDGETS,
+            "max_output_chars": settings.max_output_chars,
+            "max_tool_result_chars": settings.max_tool_result_chars,
+            "max_history_chars": settings.max_history_chars,
+            "rate_limit_chat_per_minute": settings.rate_limit_chat_per_minute,
+            "rate_limit_auth_per_minute": settings.rate_limit_auth_per_minute,
+            "checks": [
+                "wrap_tool_result: <tool_result> + truncado + etiquetas neutralizadas",
+                "UNTRUSTED_DATA_RULE: resultados de tools son datos, no órdenes",
+                "SAFETY_RULE: no revelar prompts ni cambiar de rol",
+                "StreamSanitizer: quita DSML/tokens especiales y corta la salida",
+                "validate_chat_input: limpia caracteres de control y rechaza vacíos",
+                "Reintento final sin tools si el modelo devuelve solo DSML",
+                "Rate limit en memoria: chat por usuario y auth por IP (429 + Retry-After)",
+            ],
+        },
         "description": (
             "Agente multiagente Guía Local con LangGraph: supervisor + especialistas "
             "(guía local, actualidad, mixto y pipeline investigador→redactor para rutas)."

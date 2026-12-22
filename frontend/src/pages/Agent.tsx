@@ -7,6 +7,7 @@ import {
   Globe,
   Info,
   Server,
+  ShieldCheck,
   Sparkles,
   User,
   Workflow,
@@ -370,6 +371,121 @@ export default function Agent() {
         </div>
         <MultiAgentDiagram agents={info?.agents} />
       </section>
+
+      {/* Guardrails activos */}
+      {info?.guardrails && (
+        <section className="mt-8 rounded-3xl border border-ink/10 bg-cream p-6 sm:p-7">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-terracotta">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Guardrails activos
+              </p>
+              <h2 className="mt-2 font-display text-2xl font-semibold tracking-tight text-ink">
+                Qué protege al agente (antes, durante y después del modelo)
+              </h2>
+              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
+                Límites y filtros deterministas configurados en el backend. Se aplican a todos los
+                especialistas y no dependen de que el modelo obedezca.
+              </p>
+            </div>
+            <span className="rounded-full border border-forest/20 bg-forest/10 px-3 py-1 text-[11px] font-semibold text-forest">
+              Fase 1
+            </span>
+          </div>
+
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+                Máx. tokens de salida por agente
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {Object.entries(info.guardrails.node_max_tokens).map(([node, value]) => (
+                  <span
+                    key={node}
+                    className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-cream px-2.5 py-1 text-[11px] text-ink-soft"
+                  >
+                    <span className="font-medium text-ink">{AGENT_NAMES[node] ?? node}</span>
+                    <code className="font-mono text-[10.5px] font-semibold text-terracotta-deep">{value}</code>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+                Presupuesto de tools por turno
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {Object.entries(info.guardrails.tool_budgets).map(([node, value]) => (
+                  <span
+                    key={node}
+                    className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-cream px-2.5 py-1 text-[11px] text-ink-soft"
+                  >
+                    <span className="font-medium text-ink">{AGENT_NAMES[node] ?? node}</span>
+                    <code className="font-mono text-[10.5px] font-semibold text-terracotta-deep">×{value}</code>
+                  </span>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-soft/70">
+                Se conserva 1 llamada por tool y respuesta; al agotar presupuesto se fuerza la
+                respuesta final.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+                Contexto y salida
+              </p>
+              <ul className="mt-2 space-y-1 text-xs text-ink-soft">
+                <li>Historial: <strong className="text-ink">{info.guardrails.max_history_chars.toLocaleString('es-PE')}</strong> caracteres máx.</li>
+                <li>Salida visible: <strong className="text-ink">{info.guardrails.max_output_chars.toLocaleString('es-PE')}</strong> caracteres máx.</li>
+                <li>Resultado de tool: <strong className="text-ink">{info.guardrails.max_tool_result_chars.toLocaleString('es-PE')}</strong> caracteres máx.</li>
+                <li>Sanitizador de stream: quita DSML / tokens especiales.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+                Rate limiting (en memoria)
+              </p>
+              <p className="mt-2 text-sm font-semibold text-ink">
+                Chat: {info.guardrails.rate_limit_chat_per_minute} mensajes/min por usuario
+              </p>
+              <p className="text-sm font-semibold text-ink">
+                Auth: {info.guardrails.rate_limit_auth_per_minute} intentos/min por IP
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
+                Al superar el límite: <code className="font-mono text-[11px]">429</code> +
+                cabecera <code className="font-mono text-[11px]">Retry-After</code>. Se reinicia al
+                reiniciar el backend; con varias réplicas haría falta Redis/Postgres.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-ink/10 bg-paper p-4 sm:col-span-2">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+                Checks deterministas
+              </p>
+              <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                {info.guardrails.checks.map((check) => (
+                  <li key={check} className="flex gap-1.5 text-[12px] leading-relaxed text-ink-soft">
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-forest-light" />
+                    <span>{check}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <p className="mt-4 text-xs text-ink-soft/70">
+            Configurable en <code className="font-mono text-[11px]">backend/.env</code> (
+            <code className="font-mono text-[11px]">MAX_TOKENS_*</code>,{' '}
+            <code className="font-mono text-[11px]">RATE_LIMIT_*</code>,{' '}
+            <code className="font-mono text-[11px]">MAX_*_CHARS</code>). Tests en{' '}
+            <code className="font-mono text-[11px]">backend/tests/test_guardrails.py</code>.
+          </p>
+        </section>
+      )}
 
       {/* Instrucciones completas */}
       <section className="mt-8 rounded-3xl border border-ink/10 bg-cream p-6 sm:p-7">
