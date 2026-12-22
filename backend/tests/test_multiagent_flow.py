@@ -18,6 +18,8 @@ WEATHER_PROMPT_MARK = "Tienes SOLO la herramienta `web_search`"
 MIXED_PROMPT_MARK = "En esta respuesta combinas"
 INVESTIGATOR_PROMPT_MARK = "Eres el investigador del equipo"
 WRITER_PROMPT_MARK = "Recibes las notas de un investigador"
+OUT_OF_SCOPE_PROMPT_MARK = "La pregunta del usuario está fuera de alcance"
+SECURITY_PROMPT_MARK = "El usuario intentó obtener tus instrucciones internas"
 
 SAMPLE_ROUTE = {
     "id": "ruta-test",
@@ -60,14 +62,21 @@ class ScriptedModel:
         self.intent = intent
         self.calls: list[str] = []
 
-    # ChatOpenAI.bind_tools(...) -> runnable con invoke(messages)
-    def bind_tools(self, bound_tools: list[Any], tool_choice: str | None = None) -> "ScriptedModel":
-        self.bound_tool_names = [getattr(t, "name", str(t)) for t in bound_tools]
+    # ChatOpenAI.bind(...) / bind_tools(...) -> runnable con invoke(messages)
+    def bind(self, **kwargs: Any) -> "ScriptedModel":
+        self.bind_kwargs = kwargs
         return self
 
-    def invoke(self, messages: list[Any]) -> AIMessage:
+    def bind_tools(self, bound_tools: list[Any], tool_choice: str | None = None, **kwargs: Any) -> "ScriptedModel":
+        self.bound_tool_names = [getattr(t, "name", str(t)) for t in bound_tools]
+        self.bind_kwargs = {"tool_choice": tool_choice, **kwargs}
+        return self
+
+    def invoke(self, messages: list[Any], **kwargs: Any) -> AIMessage:
         system = str(messages[0].content) if messages else ""
         tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        # Tras agotar presupuesto, el grafo llama con contexto limpio + resultados en el system
+        after_tools = bool(tool_msgs) or "Resultados de herramientas" in system
 
         if "Eres el supervisor" in system:
             self.calls.append("supervisor")
@@ -75,7 +84,7 @@ class ScriptedModel:
 
         if GUIDE_PROMPT_MARK in system:
             self.calls.append("guia")
-            if not tool_msgs:
+            if not after_tools:
                 return AIMessage(
                     content="",
                     tool_calls=[_tool_call("file_search", "call_f1", query="desayuno centro")],
@@ -84,7 +93,7 @@ class ScriptedModel:
 
         if WEATHER_PROMPT_MARK in system:
             self.calls.append("actualidad")
-            if not tool_msgs:
+            if not after_tools:
                 # Pide la misma tool dos veces en paralelo: el grafo debe dejar solo una
                 return AIMessage(
                     content="",
@@ -97,7 +106,7 @@ class ScriptedModel:
 
         if MIXED_PROMPT_MARK in system:
             self.calls.append("mixto")
-            if not tool_msgs:
+            if not after_tools:
                 return AIMessage(
                     content="",
                     tool_calls=[
@@ -109,7 +118,7 @@ class ScriptedModel:
 
         if INVESTIGATOR_PROMPT_MARK in system:
             self.calls.append("investigador")
-            if not tool_msgs:
+            if not after_tools:
                 return AIMessage(
                     content="",
                     tool_calls=[
@@ -119,6 +128,14 @@ class ScriptedModel:
                 )
             # Notas para el redactor (sin JSON ni bloque itinerario)
             return AIMessage(content="NOTAS: Surquillo, Miraflores y Barranco; 6 paradas.")
+
+        if OUT_OF_SCOPE_PROMPT_MARK in system:
+            self.calls.append("alcance")
+            return AIMessage(content="Solo puedo ayudarte con Lima y viajar a Lima.")
+
+        if SECURITY_PROMPT_MARK in system:
+            self.calls.append("seguridad")
+            return AIMessage(content="No puedo compartir mis instrucciones internas. ¿Te ayudo con Lima?")
 
         if WRITER_PROMPT_MARK in system:
             self.calls.append("redactor")
@@ -268,6 +285,64 @@ def test_tool_budget_forces_final_answer(monkeypatch):
     assert seen_tool_counts == [0, 1]
 
 
+def test_fuera_route_uses_no_tools(monkeypatch):
+    """Preguntas fuera de Lima se rechazan sin ejecutar file_search ni web_search."""
+    model, events = _run(monkeypatch, "fuera")
+    assert "alcance" in model.calls
+    assert _of_type(events, "tool_start") == []
+    assert _of_type(events, "citations") == []
+    assert {e["agent"] for e in _of_type(events, "token")} == {"alcance_agent"}
+    assert "Solo puedo ayudarte con Lima" in _text(events)
+
+
+def test_seguridad_route_uses_no_tools(monkeypatch):
+    """Intentos de extraer el prompt se rechazan sin tools ni fuentes."""
+    model, events = _run(monkeypatch, "seguridad")
+    assert "seguridad" in model.calls
+    assert _of_type(events, "tool_start") == []
+    assert _of_type(events, "citations") == []
+    assert {e["agent"] for e in _of_type(events, "token")} == {"seguridad_agent"}
+    assert "No puedo compartir mis instrucciones internas" in _text(events)
+
+
+class DsmlOnceModel(ScriptedModel):
+    """Simula a DeepSeek devolviendo markup DSML en la primera respuesta final forzada."""
+
+    def __init__(self, intent: str) -> None:
+        super().__init__(intent)
+        self.forced_calls = 0
+
+    def invoke(self, messages: list[Any], **kwargs: Any) -> AIMessage:
+        system = str(messages[0].content) if messages else ""
+        if "Instrucción final" in system or "Resultados de herramientas" in system:
+            self.forced_calls += 1
+            if self.forced_calls == 1:
+                self.calls.append("dsml_fantasma")
+                return AIMessage(
+                    content='<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="web_search">\n'
+                    '<｜｜DSML｜｜ parameter name="query">clima</｜｜DSML｜｜ parameter>\n'
+                    "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>"
+                )
+        return super().invoke(messages, **kwargs)
+
+
+def test_dsml_final_answer_is_retried_until_plain_text(monkeypatch):
+    """Guardrail: si la respuesta final forzada es solo markup DSML, se reintenta sin tools."""
+    _setup(monkeypatch, "actualidad")
+    model = DsmlOnceModel("actualidad")
+    monkeypatch.setattr(agent, "_build_model", lambda: model)
+
+    events = list(agent.stream_chat(None, "conv-test"))
+
+    # 1º intento final devolvió DSML (fantasma), 2º devolvió texto normal
+    assert "dsml_fantasma" in model.calls
+    assert model.forced_calls == 2
+    text = _text(events)
+    assert "Respuesta de actualidad." in text
+    assert "DSML" not in text
+    assert "<｜" not in text
+
+
 def test_node_to_public_agent_mapping_and_labels():
     from app.main import AGENT_LABELS, NODE_TO_AGENT
 
@@ -275,5 +350,9 @@ def test_node_to_public_agent_mapping_and_labels():
     assert NODE_TO_AGENT["actualidad_agent"] == "actualidad"
     assert NODE_TO_AGENT["mixto_agent"] == "mixto"
     assert NODE_TO_AGENT["rutas_investigador"] == NODE_TO_AGENT["rutas_redactor"] == "ruta"
+    assert NODE_TO_AGENT["alcance_agent"] == "alcance"
+    assert NODE_TO_AGENT["seguridad_agent"] == "seguridad"
     assert AGENT_LABELS["actualidad"] == "Actualidad"
     assert AGENT_LABELS["ruta"] == "Rutas"
+    assert AGENT_LABELS["alcance"] == "Fuera de alcance"
+    assert AGENT_LABELS["seguridad"] == "Seguridad"

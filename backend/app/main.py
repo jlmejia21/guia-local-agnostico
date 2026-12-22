@@ -32,7 +32,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,7 +52,9 @@ from .auth import (
 )
 from .config import settings
 from .db import SessionLocal, get_db
+from .guardrails import StreamSanitizer, validate_chat_input
 from .itinerary import ItineraryFilter, normalize_itinerary
+from .ratelimit import SlidingWindowLimiter
 from .models import Message, User, utcnow
 from .services import (
     conversation_detail,
@@ -91,13 +93,49 @@ NODE_TO_AGENT = {
     "mixto_agent": "mixto",
     "rutas_investigador": "ruta",
     "rutas_redactor": "ruta",
+    "alcance_agent": "alcance",
+    "seguridad_agent": "seguridad",
 }
 AGENT_LABELS = {
     "guia": "Guía local",
     "actualidad": "Actualidad",
     "mixto": "Guía + actualidad",
     "ruta": "Rutas",
+    "alcance": "Fuera de alcance",
+    "seguridad": "Seguridad",
 }
+
+# Guardrail: rate limiting en memoria (una instancia de app). Ver app/ratelimit.py.
+_chat_limiter = SlidingWindowLimiter(settings.rate_limit_chat_per_minute, 60.0)
+_auth_limiter = SlidingWindowLimiter(settings.rate_limit_auth_per_minute, 60.0)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def enforce_chat_rate_limit(
+    request: Request, user: User = Depends(get_current_user)
+) -> None:
+    allowed, retry_after = _chat_limiter.allow(f"chat:{user.id}")
+    if not allowed:
+        logger.warning("guardrail: rate limit chat user=%s", user.id)
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiados mensajes seguidos. Espera unos segundos e inténtalo de nuevo.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def enforce_auth_rate_limit(request: Request) -> None:
+    allowed, retry_after = _auth_limiter.allow(f"auth:{_client_ip(request)}")
+    if not allowed:
+        logger.warning("guardrail: rate limit auth ip=%s", _client_ip(request))
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiados intentos desde tu conexión. Espera un momento.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def _warm_up_rag() -> None:
@@ -180,7 +218,11 @@ def _public_user(user: User) -> dict[str, Any]:
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def register(
+    payload: RegisterRequest,
+    _rate: None = Depends(enforce_auth_rate_limit),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Crea una cuenta: valida email, hashea la contraseña con scrypt y devuelve un JWT."""
     email = normalize_email(payload.email)
     if not _EMAIL_RE.match(email):
@@ -210,7 +252,11 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> dict[st
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def login(
+    payload: LoginRequest,
+    _rate: None = Depends(enforce_auth_rate_limit),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     user = authenticate_user(db, payload.email, payload.password)
     if user is None:
         raise HTTPException(status_code=401, detail="Email o contraseña incorrectos.")
@@ -346,6 +392,8 @@ def chat_event_stream(
     assistant_agent: str | None = None
     itinerary_filter = ItineraryFilter()
     itinerary_started_announced = 0
+    # Guardrail de salida: limpia tokens especiales/markup DSML y corta la respuesta
+    sanitizer = StreamSanitizer()
     try:
         conv = get_owned_conversation(db, user_id, conversation_id)
         if conv is None:
@@ -398,12 +446,12 @@ def chat_event_stream(
                     }
                 )
 
-        def process_text(raw: str) -> Iterator[str]:
-            """Filtra el bloque ```itinerario```: texto normal -> token; bloque -> itinerary."""
+        def process_cleaned(cleaned: str) -> Iterator[str]:
+            """Pasa texto ya saneado por el filtro de itinerario y lo emite."""
             nonlocal itinerary_started_announced
-            if not raw:
+            if not cleaned:
                 return
-            for kind, payload in itinerary_filter.feed(raw):
+            for kind, payload in itinerary_filter.feed(cleaned):
                 if kind == "text":
                     chunks.append(payload)
                     yield sse({"type": "token", "value": payload})
@@ -412,6 +460,15 @@ def chat_event_stream(
             while itinerary_started_announced < itinerary_filter.itinerary_blocks_started:
                 itinerary_started_announced += 1
                 yield sse({"type": "itinerary_start"})
+
+        def process_text(raw: str) -> Iterator[str]:
+            """Pipeline de guardrails: sanitizador de salida → filtro de itinerario."""
+            if not raw:
+                return
+            safe = sanitizer.feed(raw)
+            if not safe:
+                return
+            yield from process_cleaned(safe)
 
         # 1) Guardar el mensaje del usuario antes de llamar al agente
         db.add(Message(conversation_id=conv.id, role="user", content=message, status="complete"))
@@ -474,7 +531,17 @@ def chat_event_stream(
             yield sse({"type": "error", "message": _friendly_error(exc)})
             return
 
-        # 3) Vaciar el filtro de itinerario (texto o bloque sin cerrar)
+        # 3) Vaciar los filtros en orden: sanitizador → itinerario
+        safe_tail = sanitizer.finish()
+        if safe_tail:
+            yield from process_cleaned(safe_tail)
+        if sanitizer.removed or sanitizer.truncated:
+            logger.warning(
+                "guardrail: salida saneada conv=%s removed_chars=%s truncated=%s",
+                conv.id,
+                sanitizer.removed,
+                sanitizer.truncated,
+            )
         for kind, payload in itinerary_filter.finish():
             if kind == "text":
                 chunks.append(payload)
@@ -513,14 +580,19 @@ def chat_event_stream(
 def chat_stream(
     request: ChatRequest,
     user: User = Depends(get_current_user),
+    _rate: None = Depends(enforce_chat_rate_limit),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     conv = get_owned_conversation(db, user.id, request.conversationId)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversación no encontrada")
-    logger.info("chat/stream conv=%s user=%s chars=%s", conv.id, user.id, len(request.message))
+    try:
+        message = validate_chat_input(request.message)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    logger.info("chat/stream conv=%s user=%s chars=%s", conv.id, user.id, len(message))
     return StreamingResponse(
-        chat_event_stream(request.message, conv.id, user.id),
+        chat_event_stream(message, conv.id, user.id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

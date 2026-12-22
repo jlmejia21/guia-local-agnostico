@@ -77,6 +77,23 @@ class Settings:
     auth_secret: str = _env("AUTH_SECRET", "cambia-este-secreto-en-produccion")
     auth_token_ttl_hours: int = int(_env("AUTH_TOKEN_TTL_HOURS", "168") or "168")
 
+    # --- Guardrails: límites de tokens por agente, contexto, tools y salida ---
+    max_tokens_supervisor: int = int(_env("MAX_TOKENS_SUPERVISOR", "80") or "80")
+    max_tokens_guia: int = int(_env("MAX_TOKENS_GUIA", "450") or "450")
+    max_tokens_actualidad: int = int(_env("MAX_TOKENS_ACTUALIDAD", "450") or "450")
+    max_tokens_mixto: int = int(_env("MAX_TOKENS_MIXTO", "600") or "600")
+    max_tokens_investigador: int = int(_env("MAX_TOKENS_INVESTIGADOR", "900") or "900")
+    max_tokens_redactor: int = int(_env("MAX_TOKENS_REDACTOR", "2400") or "2400")
+    max_tokens_alcance: int = int(_env("MAX_TOKENS_ALCANCE", "160") or "160")
+    max_tokens_seguridad: int = int(_env("MAX_TOKENS_SEGURIDAD", "140") or "140")
+    max_output_chars: int = int(_env("MAX_OUTPUT_CHARS", "8000") or "8000")
+    max_tool_result_chars: int = int(_env("MAX_TOOL_RESULT_CHARS", "3500") or "3500")
+    max_history_chars: int = int(_env("MAX_HISTORY_CHARS", "16000") or "16000")
+
+    # --- Guardrails: rate limiting en memoria (una instancia de app) ---
+    rate_limit_chat_per_minute: int = int(_env("RATE_LIMIT_CHAT_PER_MINUTE", "12") or "12")
+    rate_limit_auth_per_minute: int = int(_env("RATE_LIMIT_AUTH_PER_MINUTE", "10") or "10")
+
     @property
     def is_default_auth_secret(self) -> bool:
         return self.auth_secret == "cambia-este-secreto-en-produccion"

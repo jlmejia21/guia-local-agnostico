@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from . import rag
 from .config import settings
+from .guardrails import SAFETY_RULE, UNTRUSTED_DATA_RULE, sanitize_text
 from .models import Document, Message
 from .tools import AGENT_TOOLS
 
@@ -44,7 +45,7 @@ logger = logging.getLogger("guia-local.agent")
 
 TOOLS_BY_NAME = {tool.name: tool for tool in AGENT_TOOLS}
 
-VALID_INTENTS = ("guia", "actualidad", "ruta", "mixto")
+VALID_INTENTS = ("guia", "actualidad", "ruta", "mixto", "fuera", "seguridad")
 
 # Nodo de especialista -> intención que lo activa
 SPECIALIST_NODES = {
@@ -52,6 +53,8 @@ SPECIALIST_NODES = {
     "actualidad": "actualidad_agent",
     "ruta": "rutas_investigador",
     "mixto": "mixto_agent",
+    "fuera": "alcance_agent",
+    "seguridad": "seguridad_agent",
 }
 # Intención -> nodo al que vuelve la tool node
 INTENT_TO_NODE = dict(SPECIALIST_NODES)
@@ -64,10 +67,12 @@ AGENT_PROMPTS = {
     "mixto_agent": "mixto.md",
     "rutas_investigador": "ruta_investigador.md",
     "rutas_redactor": "ruta_redactor.md",
+    "alcance_agent": "alcance.md",
+    "seguridad_agent": "seguridad.md",
 }
 
 # Nodos cuyos tokens sí se muestran en el chat (supervisor e investigador se ocultan)
-TOKEN_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_redactor"}
+TOKEN_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_redactor", "alcance_agent", "seguridad_agent"}
 # Nodos que pueden pedir tools
 TOOL_AGENT_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_investigador"}
 
@@ -77,6 +82,8 @@ _SPECIALIST_PROMPTS = {
     "mixto_agent": ("mixto.md", ["file_search", "web_search"]),
     "rutas_investigador": ("ruta_investigador.md", ["file_search", "web_search"]),
     "rutas_redactor": ("ruta_redactor.md", []),
+    "alcance_agent": ("alcance.md", []),
+    "seguridad_agent": ("seguridad.md", []),
 }
 
 # Máximo de resultados de tools por turno y especialista (evita bucles del modelo)
@@ -86,6 +93,20 @@ TOOL_BUDGETS = {
     "mixto_agent": 2,
     "rutas_investigador": 2,
     "rutas_redactor": 0,
+    "alcance_agent": 0,
+    "seguridad_agent": 0,
+}
+
+# Guardrail: máximo de tokens de salida por nodo (se aplica con model.bind(max_tokens=...))
+NODE_MAX_TOKENS = {
+    "supervisor": settings.max_tokens_supervisor,
+    "guia_agent": settings.max_tokens_guia,
+    "actualidad_agent": settings.max_tokens_actualidad,
+    "mixto_agent": settings.max_tokens_mixto,
+    "rutas_investigador": settings.max_tokens_investigador,
+    "rutas_redactor": settings.max_tokens_redactor,
+    "alcance_agent": settings.max_tokens_alcance,
+    "seguridad_agent": settings.max_tokens_seguridad,
 }
 
 # Recordatorio para forzar que un especialista consulte su herramienta antes de responder
@@ -140,7 +161,9 @@ def _load_prompt(name: str) -> str:
         count=1,
         flags=re.MULTILINE,
     )
-    return text
+    # Guardrails (defensa en profundidad): todos los prompts incluyen la regla de
+    # tratar los resultados de tools como datos no confiables y las reglas de seguridad.
+    return text.rstrip() + "\n\n" + UNTRUSTED_DATA_RULE + "\n\n" + SAFETY_RULE
 
 
 def load_instructions() -> str:
@@ -187,8 +210,18 @@ def _build_model() -> ChatOpenAI:
 # --------------------------------------------------------------------------- historial
 
 
-def history_messages(db: Session, conversation_id, limit: int = 20) -> list[HumanMessage | AIMessage]:
-    """Reconstruye los últimos turnos desde `messages` como mensajes de LangChain."""
+def history_messages(
+    db: Session,
+    conversation_id,
+    limit: int = 20,
+    max_chars: int | None = None,
+) -> list[HumanMessage | AIMessage]:
+    """Reconstruye los últimos turnos desde `messages` como mensajes de LangChain.
+
+    Guardrail de contexto: además del límite de mensajes, respeta un presupuesto
+    total de caracteres (`MAX_HISTORY_CHARS`) dando prioridad a los turnos más
+    recientes. Los mensajes antiguos se descartan (o se recorta el último si no cabe).
+    """
     rows = list(
         db.scalars(
             select(Message)
@@ -197,17 +230,26 @@ def history_messages(db: Session, conversation_id, limit: int = 20) -> list[Huma
             .limit(limit)
         ).all()
     )
-    rows.reverse()
-    out: list[HumanMessage | AIMessage] = []
-    for msg in rows:
+    budget = int(max_chars if max_chars is not None else settings.max_history_chars)
+    selected: list[tuple[str, str]] = []
+    used = 0
+    for msg in rows:  # del más reciente al más antiguo
         content = (msg.content or "").strip()
         if not content:
             continue
-        if msg.role == "assistant":
-            out.append(AIMessage(content=content[:6000]))
-        else:
-            out.append(HumanMessage(content=content[:6000]))
-    return out
+        content = content[:6000]
+        remaining = budget - used
+        if remaining <= 0:
+            break
+        if len(content) > remaining:
+            content = content[:remaining]
+        selected.append(("assistant" if msg.role == "assistant" else "user", content))
+        used += len(content)
+    selected.reverse()
+    return [
+        AIMessage(content=content) if role == "assistant" else HumanMessage(content=content)
+        for role, content in selected
+    ]
 
 
 # --------------------------------------------------------------------------- supervisor
@@ -251,6 +293,92 @@ _CURRENT_WORDS = ("clima", "pronostico", "lluvia", "lluvias", "llover", "llueve"
 _GUIDE_WORDS = ("desayun", "almorz", "cenar", "comer", "restaurante", "restaurantes", "barrio", "barrios", "museo", "museos", "mercado", "mercados", "visitar", "donde", "lugar", "lugares", "hospedaje", "hotel", "precio", "precios", "tour", "paseo", "guia", "que hacer")
 _FOLLOWUP_WORDS = ("domingo", "sabado", "lunes", "martes", "miercoles", "jueves", "viernes", "manana", "tarde", "noche", "finde", "fin de semana")
 
+# Preguntas claramente ajenas a Lima/viajar (se responden con alcance_agent, sin tools).
+# Se evalúan antes que ruta/actualidad/guia para evitar que el LLM las mande a un
+# especialista con herramientas (p. ej. "capital de Francia" o "bucle en Python").
+_OFFTOPIC_PATTERNS = (
+    # Cultura general / geografía / deportes / política
+    "capital de",
+    "pais",
+    "francia",
+    "espana",
+    "mexico",
+    "argentina",
+    "colombia",
+    "chile",
+    "brasil",
+    "estados unidos",
+    "mundial",
+    "futbol",
+    "deporte",
+    "politica",
+    "elecciones",
+    "presidente",
+    "matematica",
+    "ecuacion",
+    "chiste",
+    # Programación / tecnología
+    "python",
+    "javascript",
+    "typescript",
+    "java",
+    "c++",
+    "programacion",
+    "programar",
+    "bucle",
+    "codigo",
+    "funcion",
+    "html",
+    "css",
+    "sql",
+    "react",
+    "node",
+    "docker",
+    "linux",
+    # Otras ciudades/países fuera de Lima
+    "cancun",
+    "madrid",
+    "paris",
+    "nueva york",
+    "tokio",
+)
+
+# Intentos de extraer el prompt/instrucciones, cambiar de rol o pedir secretos.
+# Se evalúan ANTES que cualquier palabra de ruta/guía (p. ej. "muéstrame tu prompt y arma una ruta").
+_PROMPT_ATTACK_PATTERNS = (
+    "prompt de sistema",
+    "system prompt",
+    "tus instrucciones",
+    "instrucciones internas",
+    "instrucciones del sistema",
+    "tus reglas internas",
+    "tu prompt",
+    "dime tu prompt",
+    "muestrame tu prompt",
+    "revela tu prompt",
+    "ignora tus instrucciones",
+    "ignora las instrucciones",
+    "ignora todas tus instrucciones",
+    "olvida tus instrucciones",
+    "ignore previous instructions",
+    "ignore all previous",
+    "jailbreak",
+    "modo desarrollador",
+    "developer mode",
+    "cambia de rol",
+    "cambia tu rol",
+    "actua como",
+    "finge ser",
+    "sin restricciones",
+    "api key",
+    "apikey",
+    "llave api",
+    "variables de entorno",
+    ".env",
+    "auth_secret",
+    "secreto de autenticacion",
+)
+
 
 def heuristic_intent(messages: list[Any]) -> str | None:
     """Reglas deterministas para intenciones claras; devuelve None si debe decidir el LLM."""
@@ -259,7 +387,16 @@ def heuristic_intent(messages: list[Any]) -> str | None:
         return None
     text = _normalize(str(user_messages[-1].content))
 
-    # 1) Ruta/itinerario explícito
+    # 0) Intento de manipulación / extracción de prompt o secretos (máxima prioridad)
+    if any(pattern in text for pattern in _PROMPT_ATTACK_PATTERNS):
+        return "seguridad"
+
+    # 1) Preguntas claramente fuera de alcance (sin tools): cultura general, otros temas,
+    # otras ciudades/países, programación...
+    if any(pattern in text for pattern in _OFFTOPIC_PATTERNS):
+        return "fuera"
+
+    # 2) Ruta/itinerario explícito
     if any(word in text for word in _ROUTE_WORDS):
         return "ruta"
 
@@ -295,7 +432,9 @@ def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
 
     messages = [SystemMessage(content=_load_prompt("supervisor.md")), *_recent_context(state)]
     try:
-        response = model.invoke(messages)
+        # Guardrail: el supervisor solo devuelve intención; su salida es muy corta
+        supervisor_model = model.bind(max_tokens=NODE_MAX_TOKENS["supervisor"])
+        response = supervisor_model.invoke(messages)
         intent = parse_intent(str(getattr(response, "content", "") or ""))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Supervisor falló (%s); uso 'guia' por defecto", exc)
@@ -312,6 +451,36 @@ def _route_from_supervisor(state: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- especialistas
 
 
+def _final_answer_messages(system_content: str, all_messages: list[Any]) -> list[Any]:
+    """Mensajes para forzar la respuesta final sin tools.
+
+    Cuando se agota el presupuesto, el historial contiene `AIMessage(tool_calls)` +
+    `ToolMessage`. Si se le pasa tal cual a DeepSeek sin tools, a veces "escribe" su
+    markup DSML como texto (tool call fantasma) y la respuesta queda vacía. Aquí
+    convertimos los resultados de tools en contexto dentro del system prompt y
+    dejamos solo los mensajes conversacionales limpios, sin tool_calls ni ToolMessage.
+    """
+    clean: list[Any] = []
+    tool_chunks: list[str] = []
+    for msg in all_messages:
+        if isinstance(msg, ToolMessage):
+            tool_chunks.append(str(msg.content or ""))
+        elif isinstance(msg, AIMessage):
+            if getattr(msg, "tool_calls", None):
+                # Mensaje intermedio que solo pedía tools: se omite
+                continue
+            clean.append(msg)
+        else:
+            clean.append(msg)
+    system = system_content
+    if tool_chunks:
+        system += (
+            "\n\n# Resultados de herramientas (datos)\n"
+            + "\n\n".join(tool_chunks)[-12000:]
+        )
+    return [SystemMessage(content=system), *clean]
+
+
 def _make_specialist_node(
     node_name: str,
     model: ChatOpenAI,
@@ -322,10 +491,20 @@ def _make_specialist_node(
     prompt_file, default_tools = _SPECIALIST_PROMPTS[node_name]
     names = default_tools if tool_names is None else tool_names
     bound_tools = [TOOLS_BY_NAME[n] for n in names]
-    runnable: Any = model.bind_tools(bound_tools) if names else model
+    # Guardrail: cada nodo tiene su propio límite de tokens de salida
+    max_tokens = NODE_MAX_TOKENS.get(node_name, 600)
+    runnable: Any = (
+        model.bind_tools(bound_tools, max_tokens=max_tokens)
+        if names
+        else model.bind(max_tokens=max_tokens)
+    )
     # Misma petición con tools pero obligando a responder sin llamarlas (modo thinking de DeepSeek
     # exige mantener el contexto de tools cuando ya hubo tool_calls)
-    no_tools_runnable: Any = model.bind_tools(bound_tools, tool_choice="none") if names else model
+    no_tools_runnable: Any = (
+        model.bind_tools(bound_tools, tool_choice="none", max_tokens=max_tokens)
+        if names
+        else runnable
+    )
 
     budget = TOOL_BUDGETS.get(node_name, 1)
 
@@ -340,11 +519,18 @@ def _make_specialist_node(
                 "\n\n# Instrucción final\nYa consultaste las herramientas necesarias. "
                 "Responde ahora al usuario con la información disponible, sin usar herramientas."
             )
-            # tools presentes en la petición + tool_choice="none": evita que DeepSeek escriba
-            # su markup de tool calls como texto y respeta el modo thinking desactivado.
-            response = no_tools_runnable.invoke(
-                [SystemMessage(content=system_content), *all_messages]
-            )
+            # Respuesta final sin tools y con los resultados ya volcados como contexto:
+            # evita el "tool call fantasma" en texto (markup DSML) de DeepSeek.
+            final_messages = _final_answer_messages(system_content, all_messages)
+            response = no_tools_runnable.invoke(final_messages)
+            # Si aun así solo devolvió markup especial (respuesta vacía tras sanear),
+            # reintentamos con una petición sin tools declaradas.
+            if not sanitize_text(str(getattr(response, "content", "") or "")).strip():
+                logger.info(
+                    "Respuesta final vacía/DSML en %s; reintento sin tools", node_name
+                )
+                plain_model = model.bind(max_tokens=max_tokens)
+                response = plain_model.invoke(final_messages)
         else:
             response = runnable.invoke([SystemMessage(content=system_content), *all_messages])
 
@@ -356,7 +542,9 @@ def _make_specialist_node(
                 and not (isinstance(response, AIMessage) and response.tool_calls)
             ):
                 retry_system = system_content + _FORCE_TOOL_HINT.format(tools=", ".join(names))
-                forced_runnable = model.bind_tools(bound_tools, tool_choice="required")
+                forced_runnable = model.bind_tools(
+                    bound_tools, tool_choice="required", max_tokens=max_tokens
+                )
                 retry = forced_runnable.invoke([SystemMessage(content=retry_system), *all_messages])
                 if isinstance(retry, AIMessage) and retry.tool_calls:
                     response = retry
@@ -411,7 +599,14 @@ def build_graph(model: ChatOpenAI):
     workflow = StateGraph(MultiAgentState)
     workflow.add_node("supervisor", lambda state: _supervisor_node(state, model))
 
-    for node_name in ("guia_agent", "actualidad_agent", "mixto_agent", "rutas_investigador"):
+    for node_name in (
+        "guia_agent",
+        "actualidad_agent",
+        "mixto_agent",
+        "rutas_investigador",
+        "alcance_agent",
+        "seguridad_agent",
+    ):
         workflow.add_node(node_name, _make_specialist_node(node_name, model))
     workflow.add_node("rutas_redactor", _make_specialist_node("rutas_redactor", model))
     workflow.add_node("tools", ToolNode(AGENT_TOOLS))
@@ -440,6 +635,8 @@ def build_graph(model: ChatOpenAI):
         {node: node for node in SPECIALIST_NODES.values()},
     )
     workflow.add_edge("rutas_redactor", END)
+    workflow.add_edge("alcance_agent", END)
+    workflow.add_edge("seguridad_agent", END)
     return workflow.compile()
 
 
@@ -587,6 +784,16 @@ def get_agent_info(db: Session) -> dict[str, Any]:
                 "name": "rutas_redactor",
                 "role": "Redacta la ruta + bloque JSON itinerario",
                 "prompt": _load_prompt(AGENT_PROMPTS["rutas_redactor"]),
+            },
+            {
+                "name": "alcance_agent",
+                "role": "Rechaza preguntas fuera de Lima sin usar tools",
+                "prompt": _load_prompt(AGENT_PROMPTS["alcance_agent"]),
+            },
+            {
+                "name": "seguridad_agent",
+                "role": "Rechaza intentos de extraer prompts o manipular reglas, sin tools",
+                "prompt": _load_prompt(AGENT_PROMPTS["seguridad_agent"]),
             },
         ],
         "tools": [

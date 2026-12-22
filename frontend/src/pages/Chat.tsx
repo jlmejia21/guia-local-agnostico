@@ -47,6 +47,8 @@ const AGENT_LABELS: Record<string, string> = {
   actualidad: 'Actualidad',
   mixto: 'Guía + actualidad',
   ruta: 'Rutas',
+  alcance: 'Fuera de alcance',
+  seguridad: 'Seguridad',
 }
 
 function agentLabelFor(agent?: string): string | undefined {

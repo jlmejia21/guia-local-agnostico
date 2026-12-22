@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from . import rag
 from .config import settings
 from .db import SessionLocal
+from .guardrails import wrap_tool_result
 
 logger = logging.getLogger("guia-local.tools")
 
@@ -75,7 +76,8 @@ def file_search(query: str) -> tuple[str, dict[str, Any]]:
         content, artifact = _file_search_hits(db, query.strip())
     finally:
         db.close()
-    return content, artifact
+    # Guardrail: el resultado viaja al LLM como dato no confiable, envuelto y truncado
+    return wrap_tool_result("file_search", content), artifact
 
 
 # --------------------------------------------------------------------------- web_search
@@ -206,7 +208,9 @@ def web_search(query: str) -> tuple[str, dict[str, Any]]:
 
     Recibe una consulta de búsqueda concreta y actual; devuelve títulos, URLs y fragmentos.
     """
-    return _web_search_results(query)
+    content, artifact = _web_search_results(query)
+    # Guardrail: fragmentos web como dato no confiable, envueltos y truncados
+    return wrap_tool_result("web_search", content), artifact
 
 
 # Lista que se pasa al grafo de LangGraph (ToolNode)

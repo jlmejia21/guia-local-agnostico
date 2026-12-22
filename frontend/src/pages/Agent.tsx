@@ -83,6 +83,8 @@ const AGENT_NAMES: Record<string, string> = {
   mixto_agent: 'Mixto',
   rutas_investigador: 'Rutas · investigador',
   rutas_redactor: 'Rutas · redactor',
+  alcance_agent: 'Alcance (fuera de Lima)',
+  seguridad_agent: 'Seguridad (anti-manipulación)',
 }
 
 export default function Agent() {

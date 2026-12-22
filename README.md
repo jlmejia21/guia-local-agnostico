@@ -440,6 +440,19 @@ cd backend
   obligatoria, se reintenta con `tool_choice="required"`.
 - **Resultado actual**: `6/6 evals aprobadas` (checks deterministas + juez 4–5/5).
 
+## Guardrails (Fase 1, deterministas)
+
+Sin proveedores externos; todo en `backend/app/guardrails.py`, `ratelimit.py`, `tools.py`, `agent.py` y `main.py`:
+
+- **Tools como datos no confiables**: `file_search` y `web_search` envuelven su resultado en `<tool_result tool="...">…</tool_result>`, lo truncan a `MAX_TOOL_RESULT_CHARS` y neutralizan etiquetas `</tool_result>` intentadas desde el contenido. Todos los prompts añaden la regla `UNTRUSTED_DATA_RULE` (ignorar órdenes dentro de `<tool_result>`).
+- **Límite de tokens por agente**: `NODE_MAX_TOKENS` (supervisor 80 · guía/actualidad 450 · mixto 600 · investigador 900 · redactor 2400) aplicado con `model.bind(max_tokens=...)`.
+- **Presupuesto de contexto**: `history_messages()` limita a 20 mensajes y a `MAX_HISTORY_CHARS` (16000) dando prioridad a los más recientes.
+- **Sanitizador de salida en streaming** (`StreamSanitizer`): quita bloques DSML (tool-call markup de DeepSeek) y tokens especiales aunque lleguen partidos entre chunks, corta a `MAX_OUTPUT_CHARS` y registra `guardrail: salida saneada…` en logs. Se encadena antes del filtro de itinerario.
+- **Rate limiting en memoria** (`SlidingWindowLimiter`): 12 mensajes/min por usuario en `/api/chat/stream` y 10 intentos/min por IP en login/registro → `429` con `Retry-After`. Es por proceso: con varias réplicas habría que pasar a Redis/Postgres.
+- **Validación de entrada**: `validate_chat_input` elimina caracteres de control y rechaza mensajes vacíos (`422`).
+- **Respuesta final sin tools**: al agotar el presupuesto de tools se limpian los `tool_calls`/`ToolMessage` del historial y los resultados pasan como contexto; si el modelo igual devuelve solo markup DSML, se reintenta sin tools declaradas (`_final_answer_messages`).
+- **Tests**: `backend/tests/test_guardrails.py` (wrap/truncado, DSML partido, tokens especiales, rate limit, prompts, límites) → total **32 tests** + `make evals-fast` 6/6.
+
 ## Servidor actual (DigitalOcean)
 
 El servidor real y cómo se configuró (Droplet, firewall, Docker, `.env.production`, GHCR,
