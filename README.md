@@ -367,3 +367,4 @@ Workflows en `.github/workflows/`:
 5. ~~Tools en LangGraph: `file_search` (guía PDF con pgvector) y `web_search` (SearXNG)~~ ✅
 6. ~~Itinerarios estructurados (bloque `itinerario` → tarjeta y mapa)~~ ✅
 7. Despliegue con Docker Compose
+# guia-local-agnostico
