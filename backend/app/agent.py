@@ -56,6 +56,16 @@ SPECIALIST_NODES = {
 # Intención -> nodo al que vuelve la tool node
 INTENT_TO_NODE = dict(SPECIALIST_NODES)
 
+# Agente visible -> prompt del equipo (para la ficha /agente)
+AGENT_PROMPTS = {
+    "supervisor": "supervisor.md",
+    "guia_agent": "guia.md",
+    "actualidad_agent": "actualidad.md",
+    "mixto_agent": "mixto.md",
+    "rutas_investigador": "ruta_investigador.md",
+    "rutas_redactor": "ruta_redactor.md",
+}
+
 # Nodos cuyos tokens sí se muestran en el chat (supervisor e investigador se ocultan)
 TOKEN_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_redactor"}
 # Nodos que pueden pedir tools
@@ -548,12 +558,36 @@ def get_agent_info(db: Session) -> dict[str, Any]:
         "modelBaseUrl": settings.llm_base_url,
         "instructions": load_instructions(),
         "agents": [
-            {"name": "supervisor", "role": "Clasifica la intención (guia | actualidad | ruta | mixto)"},
-            {"name": "guia_agent", "role": "Responde con file_search (guía local)"},
-            {"name": "actualidad_agent", "role": "Responde con web_search (clima, eventos)"},
-            {"name": "mixto_agent", "role": "Combina file_search + web_search"},
-            {"name": "rutas_investigador", "role": "Investiga con tools y devuelve notas"},
-            {"name": "rutas_redactor", "role": "Redacta la ruta + bloque JSON itinerario"},
+            {
+                "name": "supervisor",
+                "role": "Clasifica la intención (guia | actualidad | ruta | mixto)",
+                "prompt": _load_prompt(AGENT_PROMPTS["supervisor"]),
+            },
+            {
+                "name": "guia_agent",
+                "role": "Responde con file_search (guía local)",
+                "prompt": _load_prompt(AGENT_PROMPTS["guia_agent"]),
+            },
+            {
+                "name": "actualidad_agent",
+                "role": "Responde con web_search (clima, eventos)",
+                "prompt": _load_prompt(AGENT_PROMPTS["actualidad_agent"]),
+            },
+            {
+                "name": "mixto_agent",
+                "role": "Combina file_search + web_search",
+                "prompt": _load_prompt(AGENT_PROMPTS["mixto_agent"]),
+            },
+            {
+                "name": "rutas_investigador",
+                "role": "Investiga con tools y devuelve notas",
+                "prompt": _load_prompt(AGENT_PROMPTS["rutas_investigador"]),
+            },
+            {
+                "name": "rutas_redactor",
+                "role": "Redacta la ruta + bloque JSON itinerario",
+                "prompt": _load_prompt(AGENT_PROMPTS["rutas_redactor"]),
+            },
         ],
         "tools": [
             {

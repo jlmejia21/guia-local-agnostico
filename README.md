@@ -389,8 +389,10 @@ START ──► supervisor (DeepSeek, JSON {"intent": ...})
   label:"Guía local|Actualidad|Guía + actualidad|Rutas"}`) cuando empieza a responder un
   especialista. El chat muestra un chip con el agente (p. ej. `Actualidad`) junto a las tools y
   se guarda en `messages.agent` (migración `0005_message_agent`) para verse al recargar.
-- **Ficha del agente**: `GET /api/agent` devuelve `kind: "langgraph-multiagent"` y la lista
-  `agents` (equipo); la página `/agente` y `/sistema` muestran el equipo y la Fase 8.
+- **Ficha del agente**: `GET /api/agent` devuelve `kind: "langgraph-multiagent"`, la lista
+  `agents` (nombre, rol y **prompt** de cada uno) y `instructions`. La página `/agente` muestra
+  el grafo del equipo y un **selector** para ver/copiar el prompt de cada subagente; `/sistema`
+  muestra el equipo y la Fase 8.
 - **Tests** (`cd backend && ../.venv/bin/pytest -q`): **18 tests**
   - `test_multiagent.py`: parseo de intención, routing, presupuestos, prompts.
   - `test_multiagent_flow.py`: integración del grafo con un LLM falso (sin red ni DeepSeek):

@@ -76,10 +76,24 @@ function toolName(type: string): string {
   return TOOL_META[type]?.label ?? type
 }
 
+const AGENT_NAMES: Record<string, string> = {
+  supervisor: 'Supervisor',
+  guia_agent: 'Guía local',
+  actualidad_agent: 'Actualidad',
+  mixto_agent: 'Mixto',
+  rutas_investigador: 'Rutas · investigador',
+  rutas_redactor: 'Rutas · redactor',
+}
+
 export default function Agent() {
   const [info, setInfo] = useState<AgentInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [selectedAgent, setSelectedAgent] = useState('supervisor')
+
+  const agentList = info?.agents ?? []
+  const selected = agentList.find((a) => a.name === selectedAgent) ?? agentList[0]
+  const activePrompt = selected?.prompt ?? info?.instructions ?? ''
 
   useEffect(() => {
     let cancelled = false
@@ -100,9 +114,9 @@ export default function Agent() {
   }, [copied])
 
   async function copyInstructions() {
-    if (!info?.instructions) return
+    if (!activePrompt) return
     try {
-      await navigator.clipboard.writeText(info.instructions)
+      await navigator.clipboard.writeText(activePrompt)
       setCopied(true)
     } catch {
       setCopied(false)
@@ -359,48 +373,76 @@ export default function Agent() {
           <div>
             <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-terracotta">
               <Sparkles className="h-3.5 w-3.5" />
-              Instrucciones del agente
+              Prompts de los agentes
             </p>
             <h2 className="mt-2 font-display text-2xl font-semibold tracking-tight text-ink">
-              El prompt de sistema, tal cual lo usa el backend
+              Cada especialista tiene su propio prompt
             </h2>
             <p className="mt-1 text-sm text-ink-soft">
-              Define el rol, el uso obligatorio de las tools, el estilo y el contrato del bloque
-              itinerario.
+              Elige un agente del equipo para ver las instrucciones exactas con las que responde
+              (supervisor, guía local, actualidad, mixto, investigador o redactor de rutas).
             </p>
           </div>
-          {info?.instructions && (
-            <button
-              type="button"
-              onClick={() => void copyInstructions()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-ink/15 bg-paper px-3.5 py-2 text-xs font-medium text-ink-soft transition-colors hover:border-terracotta/50 hover:text-terracotta"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-forest-light" />
-                  Copiado
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  Copiar instrucciones
-                </>
-              )}
-            </button>
-          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {agentList.length > 0 && (
+              <label className="flex items-center gap-2 text-xs font-medium text-ink-soft">
+                <span className="sr-only sm:not-sr-only">Agente</span>
+                <select
+                  value={selected?.name ?? selectedAgent}
+                  onChange={(e) => setSelectedAgent(e.target.value)}
+                  aria-label="Elegir agente para ver su prompt"
+                  className="rounded-xl border border-ink/15 bg-paper px-3 py-2 text-sm font-medium text-ink outline-none transition-colors focus:border-terracotta/60"
+                >
+                  {agentList.map((agentItem) => (
+                    <option key={agentItem.name} value={agentItem.name}>
+                      {AGENT_NAMES[agentItem.name] ?? agentItem.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {activePrompt && (
+              <button
+                type="button"
+                onClick={() => void copyInstructions()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-ink/15 bg-paper px-3.5 py-2 text-xs font-medium text-ink-soft transition-colors hover:border-terracotta/50 hover:text-terracotta"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-forest-light" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copiar prompt
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
-        {info?.instructions ? (
-          <pre className="mt-5 max-h-[520px] overflow-auto whitespace-pre-wrap rounded-2xl border border-ink/10 bg-paper p-5 font-mono text-[12.5px] leading-relaxed text-ink-soft">
-            {info.instructions}
+        {selected && (
+          <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+            <span className="rounded-full border border-forest/20 bg-forest/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-forest">
+              {selected.name}
+            </span>
+            <span>{selected.role}</span>
+          </p>
+        )}
+
+        {activePrompt ? (
+          <pre className="mt-4 max-h-[520px] overflow-auto whitespace-pre-wrap rounded-2xl border border-ink/10 bg-paper p-5 font-mono text-[12.5px] leading-relaxed text-ink-soft">
+            {activePrompt}
           </pre>
         ) : (
           <div className="mt-5 flex gap-2.5 rounded-2xl border border-ochre/40 bg-ochre/10 p-4 text-sm leading-relaxed text-ink-soft">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
             <p>
               {loading
-                ? 'Cargando las instrucciones del agente…'
-                : 'Las instrucciones no están disponibles sin conexión al backend. Con el backend activo se muestran aquí, leídas de la configuración del agente.'}
+                ? 'Cargando los prompts del equipo…'
+                : 'Los prompts no están disponibles sin conexión al backend. Con el backend activo se muestran aquí, leídos de la configuración del agente.'}
             </p>
           </div>
         )}

@@ -58,6 +58,26 @@ def test_tool_budgets_are_bounded():
     assert agent.TOOL_BUDGETS["rutas_investigador"] <= 3
 
 
+def test_get_agent_info_exposes_all_agent_prompts(monkeypatch):
+    from app import rag
+
+    monkeypatch.setattr(rag, "list_documents", lambda db: [])
+    info = agent.get_agent_info(None)  # type: ignore[arg-type]
+    assert info["kind"] == "langgraph-multiagent"
+    names = {a["name"] for a in info["agents"]}
+    assert names == {
+        "supervisor",
+        "guia_agent",
+        "actualidad_agent",
+        "mixto_agent",
+        "rutas_investigador",
+        "rutas_redactor",
+    }
+    for item in info["agents"]:
+        assert len(item.get("prompt", "")) > 40
+        assert item.get("role")
+
+
 def test_specialist_prompts_exist_and_load():
     for name in ("supervisor.md", "guia.md", "actualidad.md", "mixto.md", "ruta_investigador.md", "ruta_redactor.md"):
         text = agent._load_prompt(name)
