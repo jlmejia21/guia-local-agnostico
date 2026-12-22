@@ -9,8 +9,10 @@ import {
   Server,
   Sparkles,
   User,
+  Workflow,
 } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
+import MultiAgentDiagram from '../components/MultiAgentDiagram'
 import { fetchAgentInfo } from '../services/api'
 import type { AgentInfo } from '../types'
 
@@ -53,8 +55,8 @@ const PIPELINE: {
   {
     n: '03',
     icon: Sparkles,
-    title: 'El agente investiga y responde',
-    text: 'Decide si consulta tu guía local o la web, y escribe la respuesta en texto. Los chips del chat muestran qué tool usó.',
+    title: 'El supervisor elige al especialista',
+    text: 'Un supervisor clasifica la intención (guía local, actualidad, mixto o ruta) y deriva al agente con las tools adecuadas. Los chips del chat muestran el agente y las tools que usó.',
   },
   {
     n: '04',
@@ -333,6 +335,23 @@ export default function Agent() {
           </section>
         </aside>
       </div>
+
+      {/* Grafo del equipo multiagente */}
+      <section className="mt-8 rounded-3xl border border-ink/10 bg-cream p-3 shadow-[0_24px_50px_-36px_rgba(27,42,35,0.55)] sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-2 pt-1">
+          <h2 className="flex items-center gap-2 font-display text-2xl font-semibold tracking-tight text-ink">
+            <Workflow className="h-5 w-5 text-terracotta" />
+            Grafo del equipo
+          </h2>
+          <p className="text-xs text-ink-soft/70">
+            <span className="sm:hidden">Desliza para ver el grafo completo →</span>
+            <span className="hidden sm:inline">
+              Supervisor → Guía local · Actualidad · Mixto · Rutas (investigador → redactor)
+            </span>
+          </p>
+        </div>
+        <MultiAgentDiagram agents={info?.agents} />
+      </section>
 
       {/* Instrucciones completas */}
       <section className="mt-8 rounded-3xl border border-ink/10 bg-cream p-6 sm:p-7">
