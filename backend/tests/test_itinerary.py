@@ -86,3 +86,14 @@ def test_normalize_itinerary_cleans_categories_costs_and_coords():
 def test_normalize_itinerary_rejects_invalid():
     assert normalize_itinerary({"title": "x", "days": []}) is None
     assert normalize_itinerary({"title": "x", "days": [{"places": [{"name": ""}]}]}) is None
+
+
+def test_filter_discards_invalid_itinerary_block():
+    """Un bloque ```itinerario``` con JSON roto se descarta (no se muestra como texto)."""
+    f = ItineraryFilter()
+    events = f.feed("Intro.\n```itinerario\n{no es json}\n```\nFin.") + f.finish()
+    text = "".join(str(p) for k, p in events if k == "text")
+    assert "no es json" not in text
+    assert "Intro." in text and "Fin." in text
+    assert f.itineraries_discarded == 1
+    assert f.itineraries_emitted == 0

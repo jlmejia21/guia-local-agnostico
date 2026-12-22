@@ -40,6 +40,8 @@ class ItineraryFilter:
         self._in_block = False
         self._lang = ""
         self.itineraries_emitted = 0
+        # Bloques marcados como ```itinerario``` que no parsearon (se descartan, no se muestran)
+        self.itineraries_discarded = 0
         # Cuántos bloques con pinta de itinerario han empezado (para avisar "cargando ruta")
         self.itinerary_blocks_started = 0
 
@@ -86,8 +88,12 @@ class ItineraryFilter:
                 if itinerary is not None:
                     out.append(("itinerary", itinerary))
                     self.itineraries_emitted += 1
+                elif self._lang == "itinerario":
+                    # Bloque explícitamente de itinerario pero inválido: se descarta para
+                    # no mostrar JSON roto al usuario (el validador del grafo reintenta).
+                    self.itineraries_discarded += 1
                 else:
-                    # No era un itinerario: lo devolvemos como texto tal cual
+                    # Un bloque ```json``` o genérico que no era itinerario: se muestra tal cual
                     out.append(("text", f"```{self._lang}\n{content}```"))
                 continue
             # Bloque sin cerrar demasiado grande: lo soltamos como texto para no bloquear el chat

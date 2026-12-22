@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from . import rag
 from .config import settings
 from .guardrails import SAFETY_RULE, UNTRUSTED_DATA_RULE, metrics as guardrail_metrics, sanitize_text
+from .itinerary import ItineraryFilter, normalize_itinerary
 from .models import Document, Message
 from .tools import AGENT_TOOLS
 
@@ -560,6 +561,71 @@ def _after_investigator(state: MessagesState) -> str:
     return "tools" if _has_tool_calls(state) else "rutas_redactor"
 
 
+# --------------------------------------------------------------------------- validador de itinerario
+
+
+def validate_itinerary_content(content: str) -> tuple[bool, str]:
+    """Comprueba que el texto del redactor tenga un bloque ```itinerario``` válido.
+
+    Usa el mismo `ItineraryFilter` + `normalize_itinerary` que el backend: el JSON
+    debe parsear y cumplir el contrato (días, paradas, categorías, coordenadas...).
+    Devuelve (ok, motivo_error).
+    """
+    if not content or "```" not in content:
+        return False, "no se encontró ningún bloque ```itinerario``` con JSON"
+    filter_ = ItineraryFilter()
+    events = filter_.feed(content) + filter_.finish()
+    raw_itineraries = [payload for kind, payload in events if kind == "itinerary"]
+    if not raw_itineraries:
+        return False, "el bloque ```itinerario``` no contiene un JSON de ruta parseable"
+    if any(normalize_itinerary(raw) is not None for raw in raw_itineraries):
+        return True, ""
+    return False, (
+        "el JSON del itinerario no cumple el contrato: debe tener days[] con places[] "
+        "(nombre, categoría válida, coste válido y coordenadas dentro de Lima)"
+    )
+
+
+def _rutas_validador_node(state: Any) -> dict[str, Any]:
+    """Nodo guardrail tras el redactor de rutas.
+
+    - Si el bloque ```itinerario``` es válido → `itinerary_valid=True` (fin del grafo).
+    - Si es inválido y aún no se reintentó → añade un mensaje de corrección y vuelve
+      al redactor (1 reintento máximo).
+    - Si tras el reintento sigue inválido → deja pasar la respuesta (el filtro de
+      `main.py` descarta cualquier bloque `itinerario` inválido y no muestra JSON roto).
+    """
+    messages = list(state.get("messages") or [])
+    last_text = ""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage):
+            last_text = str(msg.content or "")
+            break
+    ok, error = validate_itinerary_content(last_text)
+    retries = int(state.get("itinerary_retries") or 0)
+    if ok:
+        return {"itinerary_valid": True}
+    if retries >= 1:
+        guardrail_metrics.inc("itinerary_validation_exhausted")
+        logger.warning("Validador de itinerario agotó reintentos: %s", error)
+        return {"itinerary_valid": True, "itinerary_retries": retries}
+    guardrail_metrics.inc("itinerary_validation_retry")
+    logger.info("Itinerario inválido (%s); reintentando con el redactor", error)
+    correction = HumanMessage(
+        content=(
+            "[VALIDADOR DE ITINERARIO] Tu respuesta anterior no cumple el contrato: "
+            f"{error}. Vuelve a responder ahora con una introducción breve de 2-4 frases y "
+            "UN bloque ```itinerario``` con JSON válido según el contrato (days[] con places[], "
+            "5-7 paradas reales en Lima, categorías y costes permitidos, coordenadas dentro de Lima)."
+        )
+    )
+    return {"messages": [correction], "itinerary_valid": False, "itinerary_retries": retries + 1}
+
+
+def _route_after_validator(state: Any) -> str:
+    return END if state.get("itinerary_valid") else "rutas_redactor"
+
+
 def _route_back_to_specialist(state: dict[str, Any]) -> str:
     intent = str(state.get("agent") or "guia")
     return INTENT_TO_NODE.get(intent, "guia_agent")
@@ -583,6 +649,7 @@ def build_graph(model: ChatOpenAI):
     ):
         workflow.add_node(node_name, _make_specialist_node(node_name, model))
     workflow.add_node("rutas_redactor", _make_specialist_node("rutas_redactor", model))
+    workflow.add_node("rutas_validador", _rutas_validador_node)
     workflow.add_node("tools", ToolNode(AGENT_TOOLS))
 
     workflow.add_edge(START, "supervisor")
@@ -608,16 +675,23 @@ def build_graph(model: ChatOpenAI):
         _route_back_to_specialist,
         {node: node for node in SPECIALIST_NODES.values()},
     )
-    workflow.add_edge("rutas_redactor", END)
+    workflow.add_edge("rutas_redactor", "rutas_validador")
+    workflow.add_conditional_edges(
+        "rutas_validador",
+        _route_after_validator,
+        {"rutas_redactor": "rutas_redactor", END: END},
+    )
     workflow.add_edge("alcance_agent", END)
     workflow.add_edge("seguridad_agent", END)
     return workflow.compile()
 
 
 class MultiAgentState(MessagesState):
-    """Estado compartido: historial de mensajes + intención activa."""
+    """Estado compartido: historial de mensajes, agente activo y validación de ruta."""
 
     agent: str
+    itinerary_retries: int
+    itinerary_valid: bool
 
 
 # --------------------------------------------------------------------------- streaming
@@ -665,14 +739,20 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
     initial = {
         "messages": history_messages(db, conversation_id),
         "agent": "",
+        "itinerary_retries": 0,
+        "itinerary_valid": False,
     }
 
     response_id: str | None = None
+    # Guardrail Fase 3: los tokens del redactor de rutas se retienen hasta que el
+    # validador confirme que el bloque ```itinerario``` es válido. Si el primer intento
+    # es inválido se descarta (no se muestra) y se reintenta una vez.
+    route_token_buffer: list[str] = []
     try:
         for mode, data in graph.stream(
             initial,
             stream_mode=["messages", "updates"],
-            config={"recursion_limit": 18},
+            config={"recursion_limit": 24},
         ):
             if mode == "messages":
                 chunk, metadata = data
@@ -682,7 +762,11 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
                 if getattr(chunk, "id", None) and not response_id:
                     response_id = str(chunk.id)
                 text = _chunk_text(chunk)
-                if text:
+                if not text:
+                    continue
+                if node == "rutas_redactor":
+                    route_token_buffer.append(text)
+                else:
                     yield {"type": "token", "value": text, "agent": str(node)}
 
             elif mode == "updates":
@@ -693,7 +777,20 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
                         continue
                     messages = update.get("messages") or []
 
-                    if node in TOOL_AGENT_NODES:
+                    if node == "rutas_validador":
+                        if update.get("itinerary_valid"):
+                            # Itinerario válido (o reintento agotado): recién ahora se emite
+                            for piece in route_token_buffer:
+                                yield {
+                                    "type": "token",
+                                    "value": piece,
+                                    "agent": "rutas_redactor",
+                                }
+                            route_token_buffer.clear()
+                        else:
+                            # Intento inválido: se descarta y el validador ya pidió reintento
+                            route_token_buffer.clear()
+                    elif node in TOOL_AGENT_NODES:
                         for msg in messages:
                             for call in getattr(msg, "tool_calls", None) or []:
                                 yield {
@@ -798,6 +895,7 @@ def get_agent_info(db: Session) -> dict[str, Any]:
                 "StreamSanitizer: quita DSML/tokens especiales y corta la salida",
                 "validate_chat_input: limpia caracteres de control y rechaza vacíos",
                 "Reintento final sin tools si el modelo devuelve solo DSML",
+                "rutas_validador: valida el JSON del itinerario y reintenta una vez",
                 "Rate limit en memoria: chat por usuario y auth por IP (429 + Retry-After)",
             ],
         },

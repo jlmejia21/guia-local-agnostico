@@ -90,9 +90,14 @@ class Settings:
     max_tool_result_chars: int = int(_env("MAX_TOOL_RESULT_CHARS", "3500") or "3500")
     max_history_chars: int = int(_env("MAX_HISTORY_CHARS", "16000") or "16000")
 
-    # --- Guardrails: rate limiting en memoria (una instancia de app) ---
+    # --- Guardrails: rate limiting y métricas (memory | postgres) ---
     rate_limit_chat_per_minute: int = int(_env("RATE_LIMIT_CHAT_PER_MINUTE", "12") or "12")
     rate_limit_auth_per_minute: int = int(_env("RATE_LIMIT_AUTH_PER_MINUTE", "10") or "10")
+    # "memory" (default local/tests) o "postgres" (varias réplicas / persistente)
+    rate_limit_backend: str = (_env("RATE_LIMIT_BACKEND", "memory") or "memory").lower()
+    guardrail_metrics_backend: str = (
+        _env("GUARDRAIL_METRICS_BACKEND", "memory") or "memory"
+    ).lower()
 
     @property
     def is_default_auth_secret(self) -> bool:

@@ -456,7 +456,13 @@ Sin proveedores externos; todo en `backend/app/guardrails.py`, `ratelimit.py`, `
   - `contains_sensitive_input`: rechaza mensajes con API keys/tokens/contraseñas (`sk-…`, `ghp_…`, `Bearer …`, `contraseña: …`) con `422` antes de guardarlos o llamar al LLM.
   - `GuardrailMetrics` + `GET /api/guardrails/stats` (autenticado): contadores en memoria de `intent_fuera`, `intent_seguridad`, `rate_limit_chat/auth`, `output_sanitized`, `output_truncated`, `sensitive_input_rejected`, `tool_result_truncated`, `final_answer_retry`, `tool_budget_exhausted_*`.
   - El runner de evals usa 3 usuarios temporales para respetar los rate limits al correr los 15 casos.
-- **Tests**: `backend/tests/test_guardrails.py` (wrap/truncado, DSML partido, tokens especiales, secretos, métricas, rate limit, prompts, límites) → total **39 tests** + `make evals-fast` y evals con juez.
+- **Fase 3 (validación estructurada del itinerario)**:
+  - Nuevo nodo `rutas_validador` tras `rutas_redactor`: usa `ItineraryFilter` + `normalize_itinerary` para comprobar que el bloque ` ```itinerario ` es válido. Si falla, añade un mensaje de corrección y reintenta **una vez** con el redactor; si sigue fallando, deja pasar el texto (sin mostrar JSON roto).
+  - Los tokens del redactor se **retienen en memoria** hasta que el validador confirma; si el intento es inválido se descartan (no se muestra el intento roto al usuario) y se emite solo el intento válido. El resto de especialistas siguen en streaming normal.
+  - `ItineraryFilter` descarta bloques ` ```itinerario ` inválidos (antes los devolvía como texto) y cuenta `itineraries_discarded`.
+  - Métricas nuevas: `itinerary_validation_retry`, `itinerary_validation_exhausted`.
+  - Test de inyección en `web_search`: contenido malicioso con `</tool_result>` queda envuelto/neutralizado y llega al LLM como dato no confiable.
+- **Tests**: `backend/tests/` (auth, itinerario, multiagente, flujos con LLM falso, guardrails) → total **42 tests** + `make evals-fast` y evals con juez (15 casos).
 
 ## Servidor actual (DigitalOcean)
 
