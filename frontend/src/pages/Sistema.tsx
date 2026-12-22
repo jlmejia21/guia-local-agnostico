@@ -17,7 +17,7 @@ import DatabaseDiagram from '../components/DatabaseDiagram'
 import { fetchAgentInfo } from '../services/api'
 import type { AgentInfo } from '../types'
 
-type Status = 'local' | 'planned'
+type Status = 'local' | 'prod' | 'planned'
 
 const STATUS_META: Record<
   Status,
@@ -28,8 +28,13 @@ const STATUS_META: Record<
     badge: 'border-forest/20 bg-forest/10 text-forest',
     dot: 'bg-forest-light',
   },
+  prod: {
+    label: 'En producción',
+    badge: 'border-terracotta/25 bg-terracotta/10 text-terracotta-deep',
+    dot: 'bg-terracotta',
+  },
   planned: {
-    label: 'Siguiente · despliegue',
+    label: 'Siguiente · pendiente',
     badge: 'border-ink/15 bg-ink/5 text-ink-soft',
     dot: 'bg-ink/30',
   },
@@ -131,15 +136,16 @@ const LAYERS: Layer[] = [
     id: 'ops',
     title: 'Despliegue y operación',
     icon: Cloud,
-    status: 'planned',
-    lead: 'Todo el stack cabe en Docker Compose (API + frontend estático, PostgreSQL/pgvector y SearXNG). Se despliega igual en un VPS o en una VM de cualquier nube, usada solo como máquina — sin servicios de IA de Azure, GCP o AWS.',
+    status: 'prod',
+    lead: 'Todo el stack corre en Docker Compose (API + frontend estático, PostgreSQL/pgvector, SearXNG y Caddy) sobre un Droplet de DigitalOcean. El deploy es automático: push a main → CI → imagen en GHCR → SSH al servidor → migraciones y arranque. Sin servicios de IA de Azure, GCP o AWS.',
     items: [
       { name: 'Local: pnpm dev + uvicorn + docker compose', status: 'local' },
-      { name: 'Docker Compose (db + searxng)', status: 'local' },
-      { name: 'Dockerfile multi-stage (frontend + API)', status: 'planned' },
-      { name: 'Caddy / Nginx como reverse proxy + HTTPS', status: 'planned' },
-      { name: 'VPS o VM de cualquier nube', status: 'planned' },
-      { name: 'Backups con pg_dump + restic', status: 'planned' },
+      { name: 'Docker Compose prod (db + searxng + app + caddy)', status: 'prod' },
+      { name: 'Dockerfile multi-stage (frontend + API)', status: 'prod' },
+      { name: 'Caddy · HTTPS automático + SSE sin buffering', status: 'prod' },
+      { name: 'Droplet DigitalOcean · 2 vCPU / 4 GB / NYC2', status: 'prod' },
+      { name: 'CI/CD: GitHub Actions → GHCR → SSH', status: 'prod' },
+      { name: 'Backups diarios con pg_dump + cron 03:00', status: 'prod' },
     ],
   },
 ]
@@ -181,10 +187,11 @@ const PHASES = [
   { n: 'Fase 0', label: 'Frontend con datos simulados', state: 'done' },
   { n: 'Fase 1', label: 'Login propio con JWT y crear cuenta', state: 'done' },
   { n: 'Fase 2', label: 'Conversaciones + historial + SSE', state: 'done' },
-  { n: 'Fase 3', label: 'Agente agnóstico: LLM en streaming', state: 'done' },
+  { n: 'Fase 3', label: 'Agente agnóstico: LangGraph + DeepSeek', state: 'done' },
   { n: 'Fase 4', label: 'Tools: file_search (pgvector) y web_search (SearXNG)', state: 'done' },
   { n: 'Fase 5', label: 'Rutas estructuradas (tarjeta + mapa)', state: 'done' },
-  { n: 'Fase 6', label: 'Despliegue con Docker Compose', state: 'next' },
+  { n: 'Fase 6', label: 'Despliegue con Docker Compose', state: 'done' },
+  { n: 'Fase 7', label: 'Servidor en producción + CI/CD (GHCR + VPS)', state: 'done' },
 ] as const
 
 const PRACTICES = [
@@ -289,8 +296,8 @@ export default function Sistema() {
         </h1>
         <p className="mt-4 text-[15px] leading-relaxed text-ink-soft">
           Stack agnóstico de proveedor: tecnologías open source y portables, cómo se conectan
-          entre sí y en qué fase está cada una. Todo lo que ves en verde corre en local; lo gris
-          es el siguiente paso de despliegue.
+          entre sí y en qué fase está cada una. Verde = funciona en local · naranja = ya está
+          en producción en DigitalOcean con HTTPS y CI/CD.
         </p>
         <div className="mt-5 flex flex-wrap gap-2">
           {(Object.keys(STATUS_META) as Status[]).map((status) => (
@@ -317,6 +324,109 @@ export default function Sistema() {
           provider={agentInfo?.provider ?? undefined}
           model={agentInfo?.model ?? undefined}
         />
+      </section>
+
+      {/* Servidor actual en producción */}
+      <section className="animate-fade-up mt-6 rounded-3xl border border-terracotta/20 bg-cream p-5 shadow-[0_24px_50px_-36px_rgba(27,42,35,0.55)] sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-terracotta">
+              <Rocket className="h-3.5 w-3.5" />
+              Servidor en producción
+            </p>
+            <h2 className="mt-2 font-display text-2xl font-semibold tracking-tight text-ink">
+              Droplet de DigitalOcean + Docker Compose + CI/CD
+            </h2>
+            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
+              Fase 6 completada y sirviendo con HTTPS. Cada push a <code className="font-mono text-[12px]">main</code>{' '}
+              corre CI, publica la imagen en GHCR y actualiza el servidor por SSH.
+            </p>
+          </div>
+          <span className="rounded-full border border-forest/20 bg-forest/10 px-3 py-1 text-[11px] font-semibold text-forest">
+            Activo
+          </span>
+        </div>
+
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              URL pública (temporal)
+            </p>
+            <a
+              href="https://107.170.20.231.sslip.io"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 block break-all text-sm font-semibold text-terracotta underline-offset-2 hover:underline"
+            >
+              https://107.170.20.231.sslip.io
+            </a>
+            <p className="mt-1 text-xs text-ink-soft/75">
+              sslip.io → 107.170.20.231 · HTTPS con Caddy (Let&apos;s Encrypt)
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              Droplet
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">DigitalOcean · NYC2</p>
+            <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
+              Ubuntu 24.04 x64 · 2 vCPU · 4 GB RAM · 80 GB SSD · $24/mes
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              Contenedores
+            </p>
+            <ul className="mt-1.5 space-y-1 text-xs text-ink-soft">
+              <li><code className="font-mono text-[11px] text-ink">caddy</code> · 80/443 públicos</li>
+              <li><code className="font-mono text-[11px] text-ink">app</code> · FastAPI + SPA + RAG</li>
+              <li><code className="font-mono text-[11px] text-ink">db</code> · pgvector (interno)</li>
+              <li><code className="font-mono text-[11px] text-ink">searxng</code> · búsqueda web (interno)</li>
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              CI/CD
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">GitHub Actions → GHCR → SSH</p>
+            <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
+              CI: frontend lint/build + 7 tests backend + build Docker. Deploy: imagen
+              <code className="font-mono text-[11px]"> ghcr.io/jlmejia21/guia-local-agnostico:latest</code>,{' '}
+              <code className="font-mono text-[11px]">git pull</code> y <code className="font-mono text-[11px]">./scripts/deploy.sh</code>.
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              Backups y datos
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">pg_dump diario · 03:00</p>
+            <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
+              Volúmenes <code className="font-mono text-[11px]">pgdata</code> y{' '}
+              <code className="font-mono text-[11px]">fastembed_cache</code>; retención 14 días;
+              guía indexada: 7 páginas → 15 chunks.
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-ink/10 bg-paper p-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-soft/65">
+              Seguridad
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">Solo 22 / 80 / 443 abiertos</p>
+            <p className="mt-1 text-xs leading-relaxed text-ink-soft/75">
+              ufw activo, Postgres y SearXNG sin puertos públicos, secretos en{' '}
+              <code className="font-mono text-[11px]">.env.production</code> (600) y GitHub
+              Secrets; HTTPS automático.
+            </p>
+          </div>
+        </div>
+
+        <p className="mt-4 text-xs text-ink-soft/70">
+          Detalle completo en <code className="font-mono text-[11px]">docs/SERVIDOR.md</code> del repositorio.
+        </p>
       </section>
 
       <div className="mt-10 grid items-start gap-8 lg:grid-cols-[1.15fr_0.85fr]">
