@@ -391,8 +391,16 @@ START ──► supervisor (DeepSeek, JSON {"intent": ...})
   se guarda en `messages.agent` (migración `0005_message_agent`) para verse al recargar.
 - **Ficha del agente**: `GET /api/agent` devuelve `kind: "langgraph-multiagent"` y la lista
   `agents` (equipo); la página `/agente` y `/sistema` muestran el equipo y la Fase 8.
-- **Tests**: `backend/tests/test_multiagent.py` (parseo de intención, rutas, presupuestos,
-  prompts). Total: 12 tests.
+- **Tests** (`cd backend && ../.venv/bin/pytest -q`): **18 tests**
+  - `test_multiagent.py`: parseo de intención, routing, presupuestos, prompts.
+  - `test_multiagent_flow.py`: integración del grafo con un LLM falso (sin red ni DeepSeek):
+    - `guia` → solo `file_search`, citas de la guía.
+    - `actualidad` (clima) → solo `web_search`; aunque el modelo pida 2 en paralelo, el
+      presupuesto deja 1 y devuelve citas URL.
+    - `mixto` → `file_search` + `web_search`.
+    - `ruta` → investigador con tools (tokens ocultos) → redactor (tokens visibles con bloque
+      ` ```itinerario `) y citas de ambas tools.
+    - presupuesto de tools y mapeo nodo → agente visible (`Actualidad`, `Rutas`, etc.).
 
 ## Servidor actual (DigitalOcean)
 
