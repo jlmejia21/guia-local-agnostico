@@ -12,10 +12,12 @@ Lo construimos **paso a paso**.
   ambos mensajes y reconstruye la conversación al recargar.
 - **Paso 3 — Agente LLM agnóstico con LangGraph ✅**: el agente es un `StateGraph` de
   LangGraph (`START → agent → END`) con `MessagesState`; el nodo `agent` usa `ChatOpenAI`
-  contra cualquier API compatible con OpenAI y `graph.stream(..., stream_mode="messages")`
-  emite los tokens que el backend reenvía por SSE y persiste. Por defecto apunta a
-  **Ollama local** (`llama3.2:latest`); puedes cambiarlo a OpenRouter editando `backend/.env`.
-  Las tools (`file_search` y `web_search`) llegan en el Paso 4.
+  contra cualquier API compatible con OpenAI (ahora **DeepSeek**, modelo `deepseek-flash`) y
+  `graph.stream` emite los tokens que el backend reenvía por SSE y persiste.
+- **Paso 4 — Tools en LangGraph ✅**: grafo `agent ⇄ tools`, `file_search` (RAG local de
+  `knowledge/guia-local-lima.pdf` con fastembed en CPU + pgvector) y `web_search`
+  (SearXNG self-hosted con respaldo DuckDuckGo HTML). El chat muestra chips de tools y
+  la tarjeta de fuentes; tools y citas quedan guardadas en `messages`.
 
 > Puertos: el proyecto original `guia-local` usa 5173/8000.
 > Este proyecto usa **5174** (Vite) y **8010** (FastAPI) para no chocar.
@@ -28,8 +30,8 @@ Requisitos: Python 3.13 + `uv`, Node 22 + `pnpm`, Docker.
 make setup                 # .venv + dependencias backend + pnpm install
 cp backend/.env.example backend/.env
 # cambia AUTH_SECRET: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
-make db-up                 # PostgreSQL 16 en el puerto 5433
-make migrate               # aplica 0001_users y 0002_conversations_messages
+make db-up                 # PostgreSQL + pgvector (5433) y SearXNG (8081)
+make migrate               # aplica 0001_users, 0002_conversations_messages y 0003_pgvector_documents
 make backend               # terminal 1 -> http://127.0.0.1:8010
 make frontend              # terminal 2 -> http://localhost:5174
 ```
@@ -145,6 +147,51 @@ LLM_API_KEY=sk-or-v1-...
 LLM_MODEL=deepseek/deepseek-v4.1-flash-1214
 ```
 
+### Paso 4 — Tools en LangGraph
+
+```text
+START ──► agent ──(tools_condition)──► tools ──► agent ──► END
+              │
+              └──(sin tool calls)──► END
+```
+
+| Tool | Qué hace | Dónde vive |
+|---|---|---|
+| `file_search` | Embebe la consulta y busca por similitud coseno los fragmentos de la guía de Lima; devuelve texto con página + `artifact` con `{citations:[{filename}]}` | `backend/app/tools.py` + `rag.py` + `documents`/`document_chunks` (pgvector) |
+| `web_search` | Busca en SearXNG (`/search?q=...&format=json`); si falla, prueba DuckDuckGo HTML; devuelve título/URL/fragmento + `artifact` con URLs citadas | `backend/app/tools.py` + contenedor `searxng` |
+
+**Ingesta de la guía (RAG)**:
+
+1. Al arrancar el backend, un hilo en segundo plano llama a `rag.ensure_guide_ingested()`.
+2. PyMuPDF extrae el texto por páginas → se parte en chunks de ~900 caracteres con solape
+   (se guarda el nº de página).
+3. `fastembed` (ONNX en CPU, modelo `paraphrase-multilingual-MiniLM-L12-v2`, 384 dims)
+   genera los embeddings. La primera vez descarga ~220 MB y los cachea en `backend/data/fastembed`.
+4. Se guarda 1 fila en `documents` (con `sha256` único) y N en `document_chunks`
+   (`embedding vector(384)`). Si el `sha256` ya existe, no reindexa.
+5. `rag.search()` calcula la distancia coseno en PostgreSQL (`embedding <=> query_vector`).
+
+**Cómo se emiten los eventos**: `agent.stream_chat` usa
+`graph.stream(..., stream_mode=["messages", "updates"])`:
+- `messages` → tokens del LLM (`token`).
+- `updates` del nodo `agent` → si el `AIMessage` trae `tool_calls`, emite `tool_start`
+  por cada tool (`file_search` / `web_search`).
+- `updates` del nodo `tools` → `ToolMessage` trae `artifact` con las citas; emite
+  `citations` + `tool_done`.
+
+El backend (`main.py`) añade el `id` y la etiqueta de cada chip (`Buscando en tu guía local`,
+`Buscando en la web`), guarda `tools` y `citations` en el mensaje del asistente y emite
+`done`. El frontend ya pinta los chips, la tarjeta FUENTES y al recargar lo recupera de
+PostgreSQL.
+
+**Probar cada tool sin el chat**:
+
+```bash
+cd backend
+../.venv/bin/python -c "from app.rag import ensure_guide_ingested; d=ensure_guide_ingested(); print(d.filename, d.pages, d.chunks)"
+curl -s "http://localhost:8081/search?q=clima+lima&format=json" | python3 -c "import sys,json; print(len(json.load(sys.stdin)['results']))"
+```
+
 ## Endpoints
 
 | Método | Ruta | Auth | Qué hace |
@@ -186,18 +233,22 @@ backend/
   app/
     config.py     # variables de entorno
     db.py         # engine + sesión SQLAlchemy
-    models.py     # User, Conversation, Message
+    models.py     # User, Conversation, Message, Document, DocumentChunk
     auth.py       # scrypt, JWT, get_current_user
-    agent.py      # grafo LangGraph (StateGraph + MessagesState) + ChatOpenAI
+    agent.py      # grafo LangGraph agent ⇄ tools + ChatOpenAI
+    tools.py      # file_search y web_search (@tool con content_and_artifact)
+    rag.py        # PDF → chunks → fastembed → pgvector; búsqueda coseno
     services.py   # consultas de conversaciones/mensajes filtradas por user_id
-    main.py       # FastAPI: auth, conversaciones, chat SSE con agente, /api/agent
-  migrations/     # Alembic: 0001_users, 0002_conversations_messages
+    main.py       # FastAPI: auth, conversaciones, chat SSE con tools/citas, /api/agent
+  migrations/     # Alembic: 0001_users, 0002_conversations_messages, 0003_pgvector_documents
   requirements.txt
   .env.example
+knowledge/        # instructions.md + guia-local-lima.pdf
+searxng/          # settings.yml (formatos html + json)
 frontend/
   src/auth/auth.ts      # login/register/logout + token en localStorage
-  src/pages/Chat.tsx    # login/registro, chat, sidebar de historial, SSE
-docker-compose.yml      # PostgreSQL 16 (puerto 5433)
+  src/pages/Chat.tsx    # login/registro, chat, chips de tools, fuentes, historial, SSE
+docker-compose.yml      # PostgreSQL/pgvector (5433) + SearXNG (8081)
 Makefile
 ```
 
@@ -207,6 +258,6 @@ Makefile
 2. ~~Backend: login y crear cuenta~~ ✅
 3. ~~Conversaciones + historial en PostgreSQL + SSE~~ ✅
 4. ~~Agente agnóstico: LangGraph + LLM en streaming~~ ✅
-5. Tools en LangGraph: `file_search` (guía PDF con pgvector) y `web_search` (SearXNG)
+5. ~~Tools en LangGraph: `file_search` (guía PDF con pgvector) y `web_search` (SearXNG)~~ ✅
 6. Itinerarios estructurados (bloque `itinerario` → tarjeta y mapa)
 7. Despliegue con Docker Compose

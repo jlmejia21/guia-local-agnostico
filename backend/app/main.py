@@ -1,4 +1,4 @@
-"""API del backend de Guía Local (Paso 3: agente LLM agnóstico en streaming).
+"""API del backend de Guía Local (Paso 4: agente LangGraph + tools).
 
 Expone:
   GET    /api/health
@@ -10,11 +10,12 @@ Expone:
   GET    /api/conversations/{id}         (conversación + mensajes)
   PATCH  /api/conversations/{id}         (renombrar)
   DELETE /api/conversations/{id}         (soft delete)
-  POST   /api/chat/stream                -> SSE (agente LLM + historial)
-  GET    /api/agent                      (ficha del agente y del modelo)
+  POST   /api/chat/stream                -> SSE (tokens + chips de tools + fuentes)
+  GET    /api/agent                      (ficha: modelo, proveedor, tools, instrucciones)
 
-El modelo se llama con cualquier API compatible con OpenAI (OpenRouter, Ollama,
-vLLM…). Las tools file_search y web_search se añaden en el Paso 4.
+Tools:
+  file_search -> RAG local de la guía PDF (pgvector + fastembed en CPU)
+  web_search  -> SearXNG self-hosted (con respaldo DuckDuckGo HTML)
 
 Ejecutar en local:
   cd backend && ../.venv/bin/uvicorn app.main:app --reload --port 8010
@@ -25,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -38,7 +40,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import agent
+from . import agent, rag
 from .agent import AgentError, provider_name
 from .auth import (
     authenticate_user,
@@ -62,7 +64,7 @@ from .services import (
 logger = logging.getLogger("guia-local")
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-app = FastAPI(title="Guía Local API", version="0.2.0")
+app = FastAPI(title="Guía Local API", version="0.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -71,6 +73,37 @@ app.add_middleware(
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+TOOL_LABELS = {
+    "file_search": "Buscando en tu guía local",
+    "web_search": "Buscando en la web",
+}
+
+
+def _warm_up_rag() -> None:
+    """Indexa la guía local en segundo plano al arrancar (no bloquea la API)."""
+    try:
+        rag.ensure_guide_ingested()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("No se pudo preindexar la guía local al arrancar: %s", exc)
+
+
+@app.on_event("startup")
+def _on_startup() -> None:
+    threading.Thread(target=_warm_up_rag, name="rag-warmup", daemon=True).start()
+
+
+def dedupe_citations(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Quita fuentes repetidas conservando el orden de aparición."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        key = str(item.get("url") or item.get("filename") or item.get("title") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -190,14 +223,19 @@ def health(db: Session = Depends(get_db)) -> JSONResponse:
                 "detail": "Falta LLM_API_KEY en backend/.env (o cambia LLM_BASE_URL a Ollama/vLLM local).",
             },
         )
+    try:
+        docs = len(rag.list_documents(db))
+    except Exception:  # noqa: BLE001
+        docs = 0
     return JSONResponse(
         {
             "status": "ok",
             "database": "ok",
-            "step": "agent",
+            "step": "tools",
             "agent": settings.agent_name,
             "llmModel": settings.llm_model,
             "llmProvider": provider_name(settings.llm_base_url),
+            "documents": docs,
         }
     )
 
@@ -281,6 +319,9 @@ def chat_event_stream(
     chunks: list[str] = []
     saved = False
     response_id: str | None = None
+    tools_state: dict[str, dict[str, Any]] = {}  # id -> {id, type, label, status}
+    active_tools: dict[str, str] = {}  # tipo de tool -> id del chip activo
+    citations: list[dict[str, Any]] = []
     try:
         conv = get_owned_conversation(db, user_id, conversation_id)
         if conv is None:
@@ -301,20 +342,20 @@ def chat_event_stream(
                     role="assistant",
                     content=content,
                     status=status,
-                    tools=[],
-                    citations=[],
+                    tools=list(tools_state.values()),
+                    citations=citations[:20],
                     latency_ms=int((time.perf_counter() - started) * 1000),
                 )
             )
             conv.updated_at = utcnow()
             db.commit()
 
-        # 1) Guardar el mensaje del usuario antes de llamar al modelo
+        # 1) Guardar el mensaje del usuario antes de llamar al agente
         db.add(Message(conversation_id=conv.id, role="user", content=message, status="complete"))
         conv.updated_at = utcnow()
         db.commit()
 
-        # 2) Llamar al agente (LLM en streaming) y reenviar sus tokens por SSE
+        # 2) Ejecutar el grafo LangGraph (tokens + tools + citas)
         try:
             for event in agent.stream_chat(db, conv.id):
                 etype = event.get("type")
@@ -322,6 +363,33 @@ def chat_event_stream(
                     value = str(event.get("value") or "")
                     chunks.append(value)
                     yield sse({"type": "token", "value": value})
+
+                elif etype == "tool_start":
+                    key = str(event.get("tool") or "tool")
+                    if key not in active_tools:
+                        tool_id = uuid.uuid4().hex[:10]
+                        label = TOOL_LABELS.get(key, "Usando una herramienta")
+                        active_tools[key] = tool_id
+                        tools_state[tool_id] = {
+                            "id": tool_id,
+                            "type": key,
+                            "label": label,
+                            "status": "running",
+                        }
+                        yield sse(
+                            {"type": "tool_start", "id": tool_id, "tool": key, "label": label}
+                        )
+
+                elif etype == "tool_done":
+                    key = str(event.get("tool") or "tool")
+                    tool_id = active_tools.pop(key, None)
+                    if tool_id:
+                        tools_state[tool_id]["status"] = "done"
+                        yield sse({"type": "tool_done", "id": tool_id})
+
+                elif etype == "citations":
+                    citations.extend(event.get("items") or [])
+
                 elif etype == "response_id":
                     response_id = str(event.get("value") or "") or None
         except Exception as exc:  # configuración, cuota, red…
@@ -330,7 +398,17 @@ def chat_event_stream(
             yield sse({"type": "error", "message": _friendly_error(exc)})
             return
 
-        # 3) Guardar el mensaje del asistente y cerrar el stream
+        # 3) Cerrar tools abiertas, emitir fuentes y guardar el mensaje del asistente
+        for tool_id in list(active_tools.values()):
+            if tool_id in tools_state:
+                tools_state[tool_id]["status"] = "done"
+            yield sse({"type": "tool_done", "id": tool_id})
+        active_tools.clear()
+
+        citations[:] = dedupe_citations(citations)[:20]
+        if citations:
+            yield sse({"type": "citations", "items": citations})
+
         if response_id:
             logger.info("respuesta LLM id=%s conv=%s", response_id, conv.id)
         save_assistant("complete")
@@ -372,6 +450,6 @@ def chat_stream(
 
 
 @app.get("/api/agent")
-def get_agent() -> dict[str, Any]:
+def get_agent(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Ficha del agente para la página /agente (modelo, proveedor, instrucciones, tools)."""
-    return agent.get_agent_info()
+    return agent.get_agent_info(db)

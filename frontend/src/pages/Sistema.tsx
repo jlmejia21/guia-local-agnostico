@@ -180,7 +180,7 @@ const PHASES = [
   { n: 'Fase 1', label: 'Login propio con JWT y crear cuenta', state: 'done' },
   { n: 'Fase 2', label: 'Conversaciones + historial + SSE', state: 'done' },
   { n: 'Fase 3', label: 'Agente agnóstico: LLM en streaming', state: 'done' },
-  { n: 'Fase 4', label: 'Tools: file_search (pgvector) y web_search (SearXNG)', state: 'next' },
+  { n: 'Fase 4', label: 'Tools: file_search (pgvector) y web_search (SearXNG)', state: 'done' },
   { n: 'Fase 5', label: 'Rutas estructuradas + despliegue Docker', state: 'next' },
 ] as const
 

@@ -1,45 +1,50 @@
-"""Agente agnóstico de proveedor con LangGraph (Paso 3: LLM en streaming).
+"""Agente agnóstico de proveedor con LangGraph (Paso 4: tools).
 
-El grafo es un `StateGraph` de LangGraph:
+Grafo:
 
-    START ──► agent ──► END
+    START ──► agent ──(tools_condition)──► tools ──► agent ──► END
+                  │
+                  └──(sin tool calls)──► END
 
-- El estado (`MessagesState`) es una lista de mensajes.
-- El nodo `agent` llama al modelo (ChatOpenAI) apuntando a cualquier API
-  compatible con OpenAI: Ollama, OpenRouter, vLLM, Groq, DeepSeek…
-- `graph.stream(..., stream_mode="messages")` emite los tokens del modelo según
-  se generan; el backend los reenvía por SSE y los guarda en PostgreSQL.
-
-En el Paso 4 el grafo crecerá con una tool node y aristas condicionales:
-
-    START ──► agent ──(¿tool calls?)──► tools ──► agent ──► END
+- Nodo `agent`: ChatOpenAI con las tools bindeadas (cualquier API compatible con OpenAI:
+  DeepSeek, Ollama, OpenRouter, vLLM…).
+- Nodo `tools`: ToolNode de LangGraph que ejecuta `file_search` (RAG local en pgvector)
+  y `web_search` (SearXNG self-hosted).
+- `graph.stream(..., stream_mode=["messages", "updates"])`:
+  - `messages`  → tokens del LLM según se generan
+  - `updates`   → mensajes de cada nodo (para emitir tool_start / tool_done y las citas)
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import rag
 from .config import settings
-from .models import Message
+from .models import Document, Message
+from .tools import AGENT_TOOLS
 
 logger = logging.getLogger("guia-local.agent")
 
-# Prompt de sistema de este paso. En el Paso 4/5 se ampliará con las tools y el
-# contrato del bloque `itinerario`.
-SYSTEM_PROMPT = (
-    "Eres Guía Local, un guía de viaje experto en Lima, Perú. Conoces el Centro "
-    "Histórico, Barranco, Miraflores, Surquillo y los rincones que enamoran a quien "
-    "visita la ciudad. Hablas como un amigo limeño culto y relajado: cercano, concreto "
-    "y sin exagerar. Responde siempre en español. Si no sabes algo con certeza, dilo "
-    "con claridad y no lo inventes. Solo respondes sobre Lima y viajar a Lima."
+_FALLBACK_INSTRUCTIONS = (
+    "Eres Guía Local, un guía de viaje experto en Lima, Perú. Responde en español, "
+    "cercano y directo. Usa file_search para la guía local y web_search para datos actuales."
+)
+
+_MONTHS_ES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
 )
 
 
@@ -49,10 +54,10 @@ class AgentError(RuntimeError):
 
 def provider_name(base_url: str) -> str:
     low = base_url.lower()
-    if "openrouter.ai" in low:
-        return "OpenRouter"
     if "deepseek.com" in low:
         return "DeepSeek"
+    if "openrouter.ai" in low:
+        return "OpenRouter"
     if "ollama" in low or ":11434" in low:
         return "Ollama"
     if "localhost" in low or "127.0.0.1" in low:
@@ -60,16 +65,45 @@ def provider_name(base_url: str) -> str:
     return "API compatible con OpenAI"
 
 
+# --------------------------------------------------------------------------- instrucciones
+
+
+def _today_es() -> str:
+    now = datetime.now()
+    return f"{now.day} de {_MONTHS_ES[now.month - 1]} de {now.year}"
+
+
+def load_instructions() -> str:
+    """Lee `knowledge/instructions.md` e inyecta la fecha actual."""
+    try:
+        text = settings.instructions_path.read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("No pude leer %s; uso instrucciones mínimas", settings.instructions_path)
+        text = _FALLBACK_INSTRUCTIONS
+
+    today = _today_es()
+    text, replaced = re.subn(
+        r"^Hoy es .*?\.\s*",
+        f"Hoy es {today}. ",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if not replaced:
+        text = f"# Fecha actual\nHoy es {today}.\n\n{text}"
+    return text
+
+
 # --------------------------------------------------------------------------- modelo
 
 
 def _build_model() -> ChatOpenAI:
     if not settings.llm_base_url or not settings.llm_model:
-        raise AgentError(
-            "Falta configurar el modelo en backend/.env (LLM_BASE_URL y LLM_MODEL)."
-        )
+        raise AgentError("Falta configurar el modelo en backend/.env (LLM_BASE_URL y LLM_MODEL).")
     if "openrouter.ai" in settings.llm_base_url and not settings.llm_api_key:
         raise AgentError("Falta LLM_API_KEY para OpenRouter en backend/.env.")
+    if "deepseek.com" in settings.llm_base_url and not settings.llm_api_key:
+        raise AgentError("Falta LLM_API_KEY para DeepSeek en backend/.env.")
     if settings.is_default_auth_secret:
         logger.warning("AUTH_SECRET usa el valor por defecto; cámbialo en producción.")
 
@@ -120,22 +154,25 @@ def history_messages(db: Session, conversation_id, limit: int = 20) -> list[Huma
 # --------------------------------------------------------------------------- grafo LangGraph
 
 
-def _call_model(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
-    """Nodo `agent`: manda los mensajes al modelo y añade su respuesta al estado."""
-    response = model.invoke(state["messages"])
+def _call_model(state: MessagesState, model_with_tools: Any) -> dict[str, Any]:
+    """Nodo `agent`: manda los mensajes al modelo (con tools) y añade su respuesta."""
+    response = model_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 
 
 def build_graph(model: ChatOpenAI):
-    """Construye y compila el grafo del agente.
-
-    Paso 3: un solo nodo (agent). En el Paso 4 se añade el nodo `tools` y la
-    arista condicional `tools_condition`.
-    """
+    """Construye el grafo: START → agent ⇄ tools → END."""
+    model_with_tools = model.bind_tools(AGENT_TOOLS)
     workflow = StateGraph(MessagesState)
-    workflow.add_node("agent", lambda state: _call_model(state, model))
+    workflow.add_node("agent", lambda state: _call_model(state, model_with_tools))
+    workflow.add_node("tools", ToolNode(AGENT_TOOLS))
     workflow.add_edge(START, "agent")
-    workflow.add_edge("agent", END)
+    workflow.add_conditional_edges(
+        "agent",
+        tools_condition,
+        {"tools": "tools", END: END},
+    )
+    workflow.add_edge("tools", "agent")
     return workflow.compile()
 
 
@@ -161,18 +198,17 @@ def _chunk_text(chunk: Any) -> str:
     return ""
 
 
-def _system_message() -> SystemMessage:
-    return SystemMessage(content=SYSTEM_PROMPT)
-
-
 # --------------------------------------------------------------------------- streaming
 
 
 def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
-    """Ejecuta el grafo en streaming y emite eventos para el backend:
+    """Ejecuta el grafo con tools en streaming y emite eventos para el backend:
 
-    - {"type": "token", "value": "..."}       un trozo de texto del modelo
-    - {"type": "response_id", "value": "..."} id de la respuesta (si el modelo lo da)
+    - {"type": "token", "value": "..."}                 trozo de texto del modelo
+    - {"type": "tool_start", "tool": "file_search"}     el modelo pidió una tool
+    - {"type": "tool_done", "tool": "file_search"}      la tool terminó
+    - {"type": "citations", "items": [...]}             fuentes devueltas por la tool
+    - {"type": "response_id", "value": "..."}           id de la respuesta (si existe)
     """
     try:
         model = _build_model()
@@ -182,22 +218,47 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         raise AgentError(f"No pude inicializar el agente: {exc}") from exc
 
-    initial_messages = [_system_message(), *history_messages(db, conversation_id)]
+    initial_messages = [
+        SystemMessage(content=load_instructions()),
+        *history_messages(db, conversation_id),
+    ]
 
     response_id: str | None = None
     try:
-        # stream_mode="messages" emite (chunk, metadata) de cada token del LLM
-        for chunk, metadata in graph.stream(
+        for mode, data in graph.stream(
             {"messages": initial_messages},
-            stream_mode="messages",
+            stream_mode=["messages", "updates"],
+            config={"recursion_limit": 12},
         ):
-            if metadata.get("langgraph_node") != "agent":
-                continue
-            if getattr(chunk, "id", None) and not response_id:
-                response_id = str(chunk.id)
-            text = _chunk_text(chunk)
-            if text:
-                yield {"type": "token", "value": text}
+            if mode == "messages":
+                chunk, metadata = data
+                if metadata.get("langgraph_node") != "agent":
+                    continue
+                if getattr(chunk, "id", None) and not response_id:
+                    response_id = str(chunk.id)
+                text = _chunk_text(chunk)
+                if text:
+                    yield {"type": "token", "value": text}
+
+            elif mode == "updates":
+                if not isinstance(data, dict):
+                    continue
+                for node, update in data.items():
+                    if not isinstance(update, dict):
+                        continue
+                    messages = update.get("messages") or []
+                    if node == "agent":
+                        # Si el modelo pidió tools, avisamos de cada una antes de ejecutarlas
+                        for msg in messages:
+                            for call in getattr(msg, "tool_calls", None) or []:
+                                yield {"type": "tool_start", "tool": call.get("name", "tool")}
+                    elif node == "tools":
+                        # Las tools terminan: emitimos sus citas (artifact) y tool_done
+                        for msg in messages:
+                            artifact = getattr(msg, "artifact", None)
+                            if isinstance(artifact, dict) and artifact.get("citations"):
+                                yield {"type": "citations", "items": artifact["citations"]}
+                            yield {"type": "tool_done", "tool": getattr(msg, "name", "tool")}
     except Exception as exc:  # noqa: BLE001
         raise AgentError(f"Se cortó la respuesta del LLM: {exc}") from exc
 
@@ -208,19 +269,32 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
 # --------------------------------------------------------------------------- ficha del agente
 
 
-def get_agent_info() -> dict[str, Any]:
+def get_agent_info(db: Session) -> dict[str, Any]:
     """Ficha del agente para la página /agente del frontend."""
+    docs = rag.list_documents(db)
     return {
         "name": settings.agent_name,
-        "version": "0.3",
+        "version": "0.4",
         "kind": "langgraph",
         "model": settings.llm_model,
         "provider": provider_name(settings.llm_base_url),
         "modelBaseUrl": settings.llm_base_url,
-        "instructions": SYSTEM_PROMPT,
-        "tools": [],
+        "instructions": load_instructions(),
+        "tools": [
+            {
+                "type": "file_search",
+                "files": [
+                    {"id": str(d.id), "filename": d.filename, "status": d.status}
+                    for d in docs
+                ],
+            },
+            {
+                "type": "web_search",
+                "provider": "SearXNG" if settings.searxng_url else "DuckDuckGo",
+            },
+        ],
         "description": (
-            "Agente Guía Local con LangGraph: grafo StateGraph (agent) sobre un modelo "
-            "compatible con OpenAI. Las tools file_search y web_search llegan en el Paso 4."
+            "Agente Guía Local con LangGraph: grafo agent ⇄ tools sobre un modelo "
+            "compatible con OpenAI, RAG local con pgvector y búsqueda web self-hosted."
         ),
     }

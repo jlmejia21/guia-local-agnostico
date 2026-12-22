@@ -5,7 +5,7 @@ help:
 	@echo "Guía Local (agnóstico) — Paso 1: login y crear cuenta"
 	@echo ""
 	@echo "  make setup      Crea .venv e instala backend + frontend"
-	@echo "  make db-up      Levanta PostgreSQL local (puerto 5433)"
+	@echo "  make db-up      Levanta PostgreSQL/pgvector (5433) y SearXNG (8081)"
 	@echo "  make migrate    Aplica la migración (tabla users)"
 	@echo "  make backend    Uvicorn en http://127.0.0.1:8000"
 	@echo "  make frontend   Vite en http://localhost:5173"
@@ -19,7 +19,7 @@ setup:
 	cd frontend && pnpm install
 
 db-up:
-	docker compose up -d db
+	docker compose up -d db searxng
 
 down:
 	docker compose stop
@@ -38,7 +38,7 @@ build:
 
 reset:
 	docker compose down -v
-	docker compose up -d db
+	docker compose up -d db searxng
 	@echo "Esperando a PostgreSQL…"; \
 	until docker exec guia-local-agnostico-db pg_isready -U guia -d guia_local >/dev/null 2>&1; do sleep 1; done
 	cd backend && ../.venv/bin/alembic upgrade head
