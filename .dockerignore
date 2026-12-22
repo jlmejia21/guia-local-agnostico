@@ -1,0 +1,16 @@
+.git
+.venv
+.env
+.env.*
+.env.production
+backend/.env
+backend/data
+backend/static
+backend/app/__pycache__
+backend/migrations/__pycache__
+frontend/node_modules
+frontend/dist
+frontend/.env.local
+backups
+*.log
+.DS_Store

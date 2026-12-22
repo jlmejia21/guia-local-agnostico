@@ -285,6 +285,36 @@ docker-compose.yml      # PostgreSQL/pgvector (5433) + SearXNG (8081)
 Makefile
 ```
 
+## Paso 6 — Despliegue con Docker Compose (VPS o VM de GCP)
+
+Archivos de producción:
+
+```text
+Dockerfile                # multi-stage: build React + FastAPI + knowledge
+docker-compose.prod.yml   # caddy + app + db (pgvector) + searxng (red interna)
+Caddyfile                 # HTTPS automático (Let's Encrypt) y SSE sin buffering
+.env.production.example   # variables del servidor (copia a .env.production)
+scripts/deploy.sh         # build + db/searxng + migraciones + app/caddy
+scripts/backup.sh         # pg_dump comprimido + retención 14 días
+```
+
+Pasos en un VPS x86 (2 vCPU / 4 GB / 40 GB, Ubuntu 24.04) o VM de GCP:
+
+1. DNS: `A` de `app.tudominio.com` → IP pública. Firewall: solo `22`, `80`, `443`.
+2. Instalar Docker: `curl -fsSL https://get.docker.com | sh`.
+3. Copiar el proyecto al servidor (`git clone` o `rsync`).
+4. `cp .env.production.example .env.production` y rellenar `DOMAIN`,
+   `POSTGRES_PASSWORD` (igual en `DATABASE_URL`), `AUTH_SECRET`, `LLM_API_KEY` (DeepSeek)
+   y `CORS_ORIGINS=https://app.tudominio.com`. Cambiar también `secret_key` en
+   `searxng/settings.yml`.
+5. `chmod +x scripts/*.sh && ./scripts/deploy.sh`.
+6. Verificar: `curl https://app.tudominio.com/api/health`.
+7. Backup diario por cron: `0 3 * * * cd /ruta/proyecto && ./scripts/backup.sh >> backups/backup.log 2>&1`.
+
+Comandos útiles: `make prod-deploy`, `make prod-logs`, `make prod-backup`, `make prod-down`.
+El frontend compilado se sirve en `/` y la API en `/api` desde el mismo contenedor `app`;
+Caddy es el único que publica 80/443 y pone HTTPS automático.
+
 ## Siguientes pasos
 
 1. ~~Frontend (interfaces)~~ ✅

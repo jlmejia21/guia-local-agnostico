@@ -1,0 +1,66 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: guia-local-agnostico-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: guia-local-agnostico-app
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+      searxng:
+        condition: service_started
+    expose:
+      - "8000"
+    volumes:
+      - fastembed_cache:/app/data/fastembed
+
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: guia-local-agnostico-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-guia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-guia_local}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-guia} -d ${POSTGRES_DB:-guia_local}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: guia-local-agnostico-searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8080/
+    volumes:
+      - ./searxng:/etc/searxng:rw
+
+volumes:
+  pgdata:
+  fastembed_cache:
+  caddy_data:
+  caddy_config:

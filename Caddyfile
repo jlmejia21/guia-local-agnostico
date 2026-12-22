@@ -1,0 +1,11 @@
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	# flush_interval -1 desactiva el buffering para que el SSE (tokens del chat) llegue al instante
+	reverse_proxy app:8000 {
+		flush_interval -1
+		transport http {
+			read_timeout 300s
+		}
+	}
+}

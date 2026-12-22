@@ -946,9 +946,31 @@ export default function Chat() {
                             {msg.pending && (
                               <span className="ml-0.5 inline-block h-4 w-[2px] animate-blink bg-terracotta align-middle" />
                             )}
+                            {msg.pending &&
+                              !(msg.tools ?? []).some((t) => t.status === 'running') && (
+                                <p
+                                  role="status"
+                                  aria-live="polite"
+                                  className="mt-2 inline-flex items-center gap-2 text-xs font-medium text-ink-soft/75"
+                                >
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-terracotta" />
+                                  {(msg.tools?.length ?? 0) > 0
+                                    ? 'Revisando resultados y redactando…'
+                                    : 'Pensando…'}
+                                </p>
+                              )}
                           </div>
                         ) : msg.pending ? (
-                          <ThinkingDots />
+                          <div className="flex items-center gap-2.5">
+                            <ThinkingDots />
+                            <span className="text-xs font-medium text-ink-soft/70">
+                              {(msg.tools ?? []).some((t) => t.status === 'running')
+                                ? 'Ejecutando herramienta…'
+                                : (msg.tools?.length ?? 0) > 0
+                                  ? 'Revisando resultados y redactando…'
+                                  : 'Pensando…'}
+                            </span>
+                          </div>
                         ) : (
                           <p className="text-sm italic text-ink-soft/70">
                             Respuesta detenida.
