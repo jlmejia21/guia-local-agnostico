@@ -358,6 +358,39 @@ Workflows en `.github/workflows/`:
 > `deploy.sh` también funciona sin CI/CD: si `APP_IMAGE` está comentado en
 > `.env.production`, construye la imagen en el propio VPS.
 
+## Multiagentes (rama `feat/multiagente`)
+
+El agente pasó de un solo grafo con tools a un **supervisor jerárquico con especialistas**
+en LangGraph (`backend/app/agent.py`):
+
+```text
+START ──► supervisor (DeepSeek, JSON {"intent": ...})
+             ├── guia        → guia_agent        ⇄ tools(solo file_search) ──► END
+             ├── actualidad  → actualidad_agent  ⇄ tools(solo web_search)  ──► END
+             ├── mixto       → mixto_agent       ⇄ tools(file_search+web_search) ──► END
+             └── ruta        → rutas_investigador ⇄ tools(ambas) ──► rutas_redactor ──► END
+```
+
+- **Prompts por especialista** en `knowledge/agents/`: `supervisor.md`, `guia.md`,
+  `actualidad.md`, `mixto.md`, `ruta_investigador.md`, `ruta_redactor.md`.
+- **Supervisor**: una llamada barata a `deepseek-flash` que devuelve
+  `{"intent":"guia|actualidad|ruta|mixto"}`; si falla, cae a heurística por palabras.
+- **Pipeline de rutas**: el investigador reúne notas con `file_search`/`web_search`
+  (sus tokens no se muestran); el redactor escribe la intro + bloque ` ```itinerario ` que
+  `main.py` filtra, valida y guarda como antes.
+- **Presupuesto de tools** (`TOOL_BUDGETS`): `guia_agent` 1, `actualidad_agent` 1,
+  `mixto_agent` 2, `rutas_investigador` 3. Si el modelo pide la misma tool varias veces en un
+  turno se conserva solo la primera; al agotar el presupuesto se le fuerza la respuesta final.
+- **DeepSeek thinking mode**: se envía `extra_body={"thinking":{"type":"disabled"}}` porque
+  `deepseek-flash` activa thinking por defecto y con tools exige devolver `reasoning_content`
+  (langchain-openai lo descarta → error 400 en el segundo turno del loop).
+- **SSE**: mismo contrato (`token`, `tool_start`, `tool_done`, `citations`, `itinerary_start`,
+  `itinerary`, `done`); `agent.stream_chat` añade el campo `agent` en sus eventos internos.
+- **Ficha del agente**: `GET /api/agent` devuelve `kind: "langgraph-multiagent"` y la lista
+  `agents` (equipo); la página `/agente` y `/sistema` muestran el equipo y la Fase 8.
+- **Tests**: `backend/tests/test_multiagent.py` (parseo de intención, rutas, presupuestos,
+  prompts). Total: 12 tests.
+
 ## Servidor actual (DigitalOcean)
 
 El servidor real y cómo se configuró (Droplet, firewall, Docker, `.env.production`, GHCR,

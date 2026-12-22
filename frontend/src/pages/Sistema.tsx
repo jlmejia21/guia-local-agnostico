@@ -122,14 +122,15 @@ const LAYERS: Layer[] = [
     title: 'Agente e IA · quien responde',
     icon: Sparkles,
     status: 'local',
-    lead: 'Loop de tool calling propio sobre un modelo compatible con OpenAI. file_search es RAG local sobre la guía de Lima (PDF base de conocimiento indexado en pgvector al arrancar); web_search usa SearXNG self-hosted con respaldo DuckDuckGo. Si pides una ruta, devuelve texto + un bloque itinerario en JSON.',
+    lead: 'Multiagente en LangGraph: un supervisor clasifica la intención (guía local, actualidad, ruta o mixto) y deriva a especialistas con prompts y tools propias. file_search es RAG local de la guía (pgvector); web_search usa SearXNG. Las rutas pasan por un pipeline investigador → redactor que produce el bloque itinerario JSON validado en backend.',
     items: [
-      { name: 'Loop de tools propio (sin runtime gestionado)', status: 'local' },
-      { name: 'LLM: OpenRouter · Ollama · vLLM…', status: 'local' },
-      { name: 'file_search · RAG local de la guía + pgvector', status: 'local' },
-      { name: 'web_search · SearXNG self-hosted', status: 'local' },
-      { name: 'Guía PDF como base de conocimiento', status: 'local' },
-      { name: 'Bloque itinerario normalizado en backend', status: 'local' },
+      { name: 'Supervisor + especialistas (LangGraph)', status: 'local' },
+      { name: 'DeepSeek · deepseek-flash (sin thinking en tools)', status: 'local' },
+      { name: 'guia_agent · solo file_search', status: 'local' },
+      { name: 'actualidad_agent · solo web_search', status: 'local' },
+      { name: 'mixto_agent · file_search + web_search', status: 'local' },
+      { name: 'rutas: investigador → redactor (itinerario JSON)', status: 'local' },
+      { name: 'Máx. 1–3 tools por especialista y turno', status: 'local' },
     ],
   },
   {
@@ -192,6 +193,7 @@ const PHASES = [
   { n: 'Fase 5', label: 'Rutas estructuradas (tarjeta + mapa)', state: 'done' },
   { n: 'Fase 6', label: 'Despliegue con Docker Compose', state: 'done' },
   { n: 'Fase 7', label: 'Servidor en producción + CI/CD (GHCR + VPS)', state: 'done' },
+  { n: 'Fase 8', label: 'Multiagentes en LangGraph (supervisor + especialistas)', state: 'done' },
 ] as const
 
 const PRACTICES = [

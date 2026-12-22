@@ -106,6 +106,7 @@ export interface AgentInfo {
   modelBaseUrl?: string
   instructions: string
   tools: AgentTool[]
+  agents?: { name: string; role: string }[]
   description?: string
   createdAt?: string
   projectEndpoint?: string

@@ -1,18 +1,23 @@
-"""Agente agnóstico de proveedor con LangGraph (Paso 4: tools).
+"""Agente multiagente con LangGraph (supervisor + especialistas).
 
 Grafo:
 
-    START ──► agent ──(tools_condition)──► tools ──► agent ──► END
-                  │
-                  └──(sin tool calls)──► END
+    START ──► supervisor ──(intent)──┬──► guia_agent        ⇄ tools ──► END
+                                     ├──► actualidad_agent  ⇄ tools ──► END
+                                     ├──► mixto_agent       ⇄ tools ──► END
+                                     └──► rutas_investigador ⇄ tools ──► rutas_redactor ──► END
 
-- Nodo `agent`: ChatOpenAI con las tools bindeadas (cualquier API compatible con OpenAI:
-  DeepSeek, Ollama, OpenRouter, vLLM…).
-- Nodo `tools`: ToolNode de LangGraph que ejecuta `file_search` (RAG local en pgvector)
-  y `web_search` (SearXNG self-hosted).
-- `graph.stream(..., stream_mode=["messages", "updates"])`:
-  - `messages`  → tokens del LLM según se generan
-  - `updates`   → mensajes de cada nodo (para emitir tool_start / tool_done y las citas)
+- `supervisor`: clasifica la intención (guia | actualidad | ruta | mixto) con DeepSeek.
+- `guia_agent`: solo `file_search` (guía local de Lima).
+- `actualidad_agent`: solo `web_search` (clima, eventos, novedades).
+- `mixto_agent`: `file_search` + `web_search` para preguntas que necesitan ambos.
+- `rutas_investigador` → `rutas_redactor`: pipeline para rutas. El investigador usa
+  las tools y devuelve notas; el redactor escribe el texto + bloque ```itinerario```
+  con el contrato JSON (lo valida y guarda `main.py`).
+
+El streaming mantiene el mismo contrato de eventos que antes (`token`, `tool_start`,
+`tool_done`, `citations`, `response_id`). Los tokens del supervisor y del investigador
+no se muestran: solo se ven los chips de tools y, al final, la respuesta del redactor.
 """
 
 from __future__ import annotations
@@ -23,10 +28,10 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -37,10 +42,41 @@ from .tools import AGENT_TOOLS
 
 logger = logging.getLogger("guia-local.agent")
 
-_FALLBACK_INSTRUCTIONS = (
-    "Eres Guía Local, un guía de viaje experto en Lima, Perú. Responde en español, "
-    "cercano y directo. Usa file_search para la guía local y web_search para datos actuales."
-)
+TOOLS_BY_NAME = {tool.name: tool for tool in AGENT_TOOLS}
+
+VALID_INTENTS = ("guia", "actualidad", "ruta", "mixto")
+
+# Nodo de especialista -> intención que lo activa
+SPECIALIST_NODES = {
+    "guia": "guia_agent",
+    "actualidad": "actualidad_agent",
+    "ruta": "rutas_investigador",
+    "mixto": "mixto_agent",
+}
+# Intención -> nodo al que vuelve la tool node
+INTENT_TO_NODE = dict(SPECIALIST_NODES)
+
+# Nodos cuyos tokens sí se muestran en el chat (supervisor e investigador se ocultan)
+TOKEN_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_redactor"}
+# Nodos que pueden pedir tools
+TOOL_AGENT_NODES = {"guia_agent", "actualidad_agent", "mixto_agent", "rutas_investigador"}
+
+_SPECIALIST_PROMPTS = {
+    "guia_agent": ("guia.md", ["file_search"]),
+    "actualidad_agent": ("actualidad.md", ["web_search"]),
+    "mixto_agent": ("mixto.md", ["file_search", "web_search"]),
+    "rutas_investigador": ("ruta_investigador.md", ["file_search", "web_search"]),
+    "rutas_redactor": ("ruta_redactor.md", []),
+}
+
+# Máximo de resultados de tools por turno y especialista (evita bucles del modelo)
+TOOL_BUDGETS = {
+    "guia_agent": 1,
+    "actualidad_agent": 1,
+    "mixto_agent": 2,
+    "rutas_investigador": 3,
+    "rutas_redactor": 0,
+}
 
 _MONTHS_ES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
@@ -65,7 +101,7 @@ def provider_name(base_url: str) -> str:
     return "API compatible con OpenAI"
 
 
-# --------------------------------------------------------------------------- instrucciones
+# --------------------------------------------------------------------------- prompts / modelo
 
 
 def _today_es() -> str:
@@ -73,28 +109,27 @@ def _today_es() -> str:
     return f"{now.day} de {_MONTHS_ES[now.month - 1]} de {now.year}"
 
 
-def load_instructions() -> str:
-    """Lee `knowledge/instructions.md` e inyecta la fecha actual."""
+def _load_prompt(name: str) -> str:
+    """Lee un prompt de `knowledge/agents/` e inyecta la fecha actual si lo menciona."""
+    path = settings.agents_dir / name
     try:
-        text = settings.instructions_path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except OSError:
-        logger.warning("No pude leer %s; uso instrucciones mínimas", settings.instructions_path)
-        text = _FALLBACK_INSTRUCTIONS
-
-    today = _today_es()
-    text, replaced = re.subn(
+        logger.warning("No pude leer el prompt %s", path)
+        return "Eres Guía Local, un guía de viaje experto en Lima, Perú. Responde en español."
+    text = re.sub(
         r"^Hoy es .*?\.\s*",
-        f"Hoy es {today}. ",
+        f"Hoy es {_today_es()}. ",
         text,
         count=1,
         flags=re.MULTILINE,
     )
-    if not replaced:
-        text = f"# Fecha actual\nHoy es {today}.\n\n{text}"
     return text
 
 
-# --------------------------------------------------------------------------- modelo
+def load_instructions() -> str:
+    """Compatibilidad con `/api/agent`: devuelve el prompt del supervisor."""
+    return _load_prompt("supervisor.md")
 
 
 def _build_model() -> ChatOpenAI:
@@ -113,6 +148,13 @@ def _build_model() -> ChatOpenAI:
             "HTTP-Referer": settings.llm_app_url,
             "X-Title": settings.llm_app_name,
         }
+    # DeepSeek V4 (deepseek-flash) activa "thinking mode" por defecto. Con tools, la API exige
+    # devolver reasoning_content en cada turno y langchain-openai lo descarta -> error 400.
+    # Desactivamos thinking para el loop de tools (respuestas más rápidas y baratas).
+    extra_body: dict[str, Any] | None = None
+    if "deepseek.com" in settings.llm_base_url.lower():
+        extra_body = {"thinking": {"type": "disabled"}}
+
     return ChatOpenAI(
         model=settings.llm_model,
         base_url=settings.llm_base_url,
@@ -122,6 +164,7 @@ def _build_model() -> ChatOpenAI:
         timeout=settings.llm_timeout_seconds,
         max_retries=1,
         default_headers=default_headers or None,
+        extra_body=extra_body,
     )
 
 
@@ -151,29 +194,177 @@ def history_messages(db: Session, conversation_id, limit: int = 20) -> list[Huma
     return out
 
 
-# --------------------------------------------------------------------------- grafo LangGraph
+# --------------------------------------------------------------------------- supervisor
 
 
-def _call_model(state: MessagesState, model_with_tools: Any) -> dict[str, Any]:
-    """Nodo `agent`: manda los mensajes al modelo (con tools) y añade su respuesta."""
-    response = model_with_tools.invoke(state["messages"])
-    return {"messages": [response]}
+def parse_intent(text: str) -> str:
+    """Extrae la intención del JSON del supervisor; si falla, usa heurística por palabras."""
+    raw = (text or "").strip()
+    match = re.search(r"\{[^{}]*\}", raw, flags=re.DOTALL)
+    if match:
+        try:
+            import json
+
+            data = json.loads(match.group(0))
+            intent = str(data.get("intent") or "").strip().lower()
+            if intent in VALID_INTENTS:
+                return intent
+        except (ValueError, TypeError):
+            pass
+    low = raw.lower()
+    for intent in VALID_INTENTS:
+        if re.search(rf"\b{intent}\b", low):
+            return intent
+    return "guia"
+
+
+def _recent_context(state: MessagesState, limit: int = 6) -> list[Any]:
+    messages = list(state.get("messages") or [])
+    return messages[-limit:]
+
+
+def _supervisor_node(state: MessagesState, model: ChatOpenAI) -> dict[str, Any]:
+    """Nodo supervisor: clasifica la intención del último mensaje del usuario."""
+    messages = [SystemMessage(content=_load_prompt("supervisor.md")), *_recent_context(state)]
+    try:
+        response = model.invoke(messages)
+        intent = parse_intent(str(getattr(response, "content", "") or ""))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Supervisor falló (%s); uso 'guia' por defecto", exc)
+        intent = "guia"
+    logger.info("supervisor -> intent=%s", intent)
+    return {"agent": intent}
+
+
+def _route_from_supervisor(state: dict[str, Any]) -> str:
+    intent = str(state.get("agent") or "guia")
+    return SPECIALIST_NODES.get(intent, "guia_agent")
+
+
+# --------------------------------------------------------------------------- especialistas
+
+
+def _make_specialist_node(
+    node_name: str,
+    model: ChatOpenAI,
+    *,
+    tool_names: list[str] | None = None,
+) -> Any:
+    """Crea el nodo de un especialista (prompt propio y, opcionalmente, tools)."""
+    prompt_file, default_tools = _SPECIALIST_PROMPTS[node_name]
+    names = default_tools if tool_names is None else tool_names
+    bound_tools = [TOOLS_BY_NAME[n] for n in names]
+    runnable: Any = model.bind_tools(bound_tools) if names else model
+    # Misma petición con tools pero obligando a responder sin llamarlas (modo thinking de DeepSeek
+    # exige mantener el contexto de tools cuando ya hubo tool_calls)
+    no_tools_runnable: Any = model.bind_tools(bound_tools, tool_choice="none") if names else model
+
+    budget = TOOL_BUDGETS.get(node_name, 1)
+
+    def node(state: Any) -> dict[str, Any]:
+        system_content = _load_prompt(prompt_file)
+        all_messages = list(state["messages"])
+        used_tools = sum(1 for m in all_messages if isinstance(m, ToolMessage))
+
+        if names and used_tools >= budget:
+            # Presupuesto de tools agotado: obligamos a responder con lo que ya tiene
+            system_content += (
+                "\n\n# Instrucción final\nYa consultaste las herramientas necesarias. "
+                "Responde ahora al usuario con la información disponible, sin usar herramientas."
+            )
+            response = runnable.invoke(
+                [SystemMessage(content=system_content), *all_messages]
+            )
+        else:
+            response = runnable.invoke([SystemMessage(content=system_content), *all_messages])
+            # Si el modelo pide varias veces la misma tool en un turno, dejamos solo la primera
+            if names and isinstance(response, AIMessage) and response.tool_calls:
+                seen: set[str] = set()
+                kept: list[dict[str, Any]] = []
+                for call in response.tool_calls:
+                    call_name = str(call.get("name") or "")
+                    if call_name in names and call_name not in seen:
+                        seen.add(call_name)
+                        kept.append(call)
+                if len(kept) != len(response.tool_calls):
+                    response = response.model_copy(update={"tool_calls": kept})
+
+        agent = state.get("agent") or "guia"
+        # Guardamos en el estado interno la intención/agente para el routing posterior
+        return {"messages": [response], "agent": agent}
+
+    node.__name__ = node_name
+    return node
+
+
+def _has_tool_calls(state: MessagesState) -> bool:
+    messages = state.get("messages") or []
+    if not messages:
+        return False
+    last = messages[-1]
+    return isinstance(last, AIMessage) and bool(getattr(last, "tool_calls", None))
+
+
+def _after_agent_to_tools_or_end(state: MessagesState) -> str:
+    return "tools" if _has_tool_calls(state) else END
+
+
+def _after_investigator(state: MessagesState) -> str:
+    return "tools" if _has_tool_calls(state) else "rutas_redactor"
+
+
+def _route_back_to_specialist(state: dict[str, Any]) -> str:
+    intent = str(state.get("agent") or "guia")
+    return INTENT_TO_NODE.get(intent, "guia_agent")
+
+
+# --------------------------------------------------------------------------- grafo
 
 
 def build_graph(model: ChatOpenAI):
-    """Construye el grafo: START → agent ⇄ tools → END."""
-    model_with_tools = model.bind_tools(AGENT_TOOLS)
-    workflow = StateGraph(MessagesState)
-    workflow.add_node("agent", lambda state: _call_model(state, model_with_tools))
+    """Construye el grafo multiagente completo."""
+    workflow = StateGraph(MultiAgentState)
+    workflow.add_node("supervisor", lambda state: _supervisor_node(state, model))
+
+    for node_name in ("guia_agent", "actualidad_agent", "mixto_agent", "rutas_investigador"):
+        workflow.add_node(node_name, _make_specialist_node(node_name, model))
+    workflow.add_node("rutas_redactor", _make_specialist_node("rutas_redactor", model))
     workflow.add_node("tools", ToolNode(AGENT_TOOLS))
-    workflow.add_edge(START, "agent")
+
+    workflow.add_edge(START, "supervisor")
     workflow.add_conditional_edges(
-        "agent",
-        tools_condition,
-        {"tools": "tools", END: END},
+        "supervisor",
+        _route_from_supervisor,
+        {node: node for node in SPECIALIST_NODES.values()},
     )
-    workflow.add_edge("tools", "agent")
+
+    for node_name in ("guia_agent", "actualidad_agent", "mixto_agent"):
+        workflow.add_conditional_edges(
+            node_name,
+            _after_agent_to_tools_or_end,
+            {"tools": "tools", END: END},
+        )
+    workflow.add_conditional_edges(
+        "rutas_investigador",
+        _after_investigator,
+        {"tools": "tools", "rutas_redactor": "rutas_redactor"},
+    )
+    workflow.add_conditional_edges(
+        "tools",
+        _route_back_to_specialist,
+        {node: node for node in SPECIALIST_NODES.values()},
+    )
+    workflow.add_edge("rutas_redactor", END)
     return workflow.compile()
+
+
+class MultiAgentState(MessagesState):
+    """Estado compartido: historial de mensajes + intención activa."""
+
+    agent: str
+
+
+# --------------------------------------------------------------------------- streaming
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -198,17 +389,14 @@ def _chunk_text(chunk: Any) -> str:
     return ""
 
 
-# --------------------------------------------------------------------------- streaming
-
-
 def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
-    """Ejecuta el grafo con tools en streaming y emite eventos para el backend:
+    """Ejecuta el grafo multiagente en streaming y emite eventos para `main.py`:
 
-    - {"type": "token", "value": "..."}                 trozo de texto del modelo
-    - {"type": "tool_start", "tool": "file_search"}     el modelo pidió una tool
-    - {"type": "tool_done", "tool": "file_search"}      la tool terminó
-    - {"type": "citations", "items": [...]}             fuentes devueltas por la tool
-    - {"type": "response_id", "value": "..."}           id de la respuesta (si existe)
+    - {"type": "token", "value": "...", "agent": "..."}   token de un especialista visible
+    - {"type": "tool_start", "tool": "file_search", "agent": "..."}
+    - {"type": "tool_done", "tool": "file_search"}
+    - {"type": "citations", "items": [...]}
+    - {"type": "response_id", "value": "..."}
     """
     try:
         model = _build_model()
@@ -218,27 +406,28 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         raise AgentError(f"No pude inicializar el agente: {exc}") from exc
 
-    initial_messages = [
-        SystemMessage(content=load_instructions()),
-        *history_messages(db, conversation_id),
-    ]
+    initial = {
+        "messages": history_messages(db, conversation_id),
+        "agent": "",
+    }
 
     response_id: str | None = None
     try:
         for mode, data in graph.stream(
-            {"messages": initial_messages},
+            initial,
             stream_mode=["messages", "updates"],
-            config={"recursion_limit": 12},
+            config={"recursion_limit": 18},
         ):
             if mode == "messages":
                 chunk, metadata = data
-                if metadata.get("langgraph_node") != "agent":
+                node = metadata.get("langgraph_node")
+                if node not in TOKEN_NODES:
                     continue
                 if getattr(chunk, "id", None) and not response_id:
                     response_id = str(chunk.id)
                 text = _chunk_text(chunk)
                 if text:
-                    yield {"type": "token", "value": text}
+                    yield {"type": "token", "value": text, "agent": str(node)}
 
             elif mode == "updates":
                 if not isinstance(data, dict):
@@ -247,13 +436,16 @@ def stream_chat(db: Session, conversation_id) -> Iterator[dict[str, Any]]:
                     if not isinstance(update, dict):
                         continue
                     messages = update.get("messages") or []
-                    if node == "agent":
-                        # Si el modelo pidió tools, avisamos de cada una antes de ejecutarlas
+
+                    if node in TOOL_AGENT_NODES:
                         for msg in messages:
                             for call in getattr(msg, "tool_calls", None) or []:
-                                yield {"type": "tool_start", "tool": call.get("name", "tool")}
+                                yield {
+                                    "type": "tool_start",
+                                    "tool": call.get("name", "tool"),
+                                    "agent": str(node),
+                                }
                     elif node == "tools":
-                        # Las tools terminan: emitimos sus citas (artifact) y tool_done
                         for msg in messages:
                             artifact = getattr(msg, "artifact", None)
                             if isinstance(artifact, dict) and artifact.get("citations"):
@@ -274,12 +466,20 @@ def get_agent_info(db: Session) -> dict[str, Any]:
     docs = rag.list_documents(db)
     return {
         "name": settings.agent_name,
-        "version": "0.4",
-        "kind": "langgraph",
+        "version": "0.5-multiagent",
+        "kind": "langgraph-multiagent",
         "model": settings.llm_model,
         "provider": provider_name(settings.llm_base_url),
         "modelBaseUrl": settings.llm_base_url,
         "instructions": load_instructions(),
+        "agents": [
+            {"name": "supervisor", "role": "Clasifica la intención (guia | actualidad | ruta | mixto)"},
+            {"name": "guia_agent", "role": "Responde con file_search (guía local)"},
+            {"name": "actualidad_agent", "role": "Responde con web_search (clima, eventos)"},
+            {"name": "mixto_agent", "role": "Combina file_search + web_search"},
+            {"name": "rutas_investigador", "role": "Investiga con tools y devuelve notas"},
+            {"name": "rutas_redactor", "role": "Redacta la ruta + bloque JSON itinerario"},
+        ],
         "tools": [
             {
                 "type": "file_search",
@@ -294,7 +494,7 @@ def get_agent_info(db: Session) -> dict[str, Any]:
             },
         ],
         "description": (
-            "Agente Guía Local con LangGraph: grafo agent ⇄ tools sobre un modelo "
-            "compatible con OpenAI, RAG local con pgvector y búsqueda web self-hosted."
+            "Agente multiagente Guía Local con LangGraph: supervisor + especialistas "
+            "(guía local, actualidad, mixto y pipeline investigador→redactor para rutas)."
         ),
     }

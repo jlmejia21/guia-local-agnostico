@@ -217,9 +217,11 @@ export default function Agent() {
                   <div className="flex items-baseline justify-between gap-4">
                     <dt className="text-xs uppercase tracking-[0.16em] text-cream/55">Tipo</dt>
                     <dd className="text-sm">
-                      {info.kind === 'tool_agent'
-                        ? 'Agente con tools (loop propio)'
-                        : info.kind}
+                      {info.kind === 'langgraph-multiagent'
+                        ? 'Multiagente (supervisor + especialistas)'
+                        : info.kind === 'tool_agent'
+                          ? 'Agente con tools (loop propio)'
+                          : info.kind}
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-4">
@@ -291,6 +293,29 @@ export default function Agent() {
                       })}
                     </dd>
                   </div>
+
+                  {info.agents && info.agents.length > 0 && (
+                    <div>
+                      <dt className="text-xs uppercase tracking-[0.16em] text-cream/55">
+                        Equipo de agentes
+                      </dt>
+                      <dd className="mt-2 space-y-1.5">
+                        {info.agents.map((agentItem) => (
+                          <div
+                            key={agentItem.name}
+                            className="rounded-xl border border-cream/10 bg-cream/[0.06] px-3 py-2"
+                          >
+                            <p className="font-mono text-[11px] font-semibold text-ochre">
+                              {agentItem.name}
+                            </p>
+                            <p className="text-[12px] leading-relaxed text-cream/70">
+                              {agentItem.role}
+                            </p>
+                          </div>
+                        ))}
+                      </dd>
+                    </div>
+                  )}
 
                   {(info.modelBaseUrl || info.projectEndpoint) && (
                     <div>

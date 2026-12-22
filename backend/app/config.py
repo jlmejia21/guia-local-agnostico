@@ -29,6 +29,10 @@ class Settings:
     instructions_path: Path = Path(
         _env("INSTRUCTIONS_PATH") or str(REPO_DIR / "knowledge" / "instructions.md")
     ).expanduser()
+    # Prompts por especialista del multiagente (guia.md, actualidad.md, ...)
+    agents_dir: Path = Path(
+        _env("AGENTS_DIR") or str(REPO_DIR / "knowledge" / "agents")
+    ).expanduser()
 
     # --- Búsqueda web (SearXNG self-hosted; sin API key) ---
     searxng_url: str = _env("SEARXNG_URL", "http://localhost:8081").rstrip("/")
