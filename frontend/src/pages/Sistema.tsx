@@ -11,9 +11,11 @@ import {
   Sparkles,
   Workflow,
 } from 'lucide-react'
-import type { ComponentType } from 'react'
+import { useEffect, useState, type ComponentType } from 'react'
 import ArchitectureDiagram from '../components/ArchitectureDiagram'
 import DatabaseDiagram from '../components/DatabaseDiagram'
+import { fetchAgentInfo } from '../services/api'
+import type { AgentInfo } from '../types'
 
 type Status = 'local' | 'planned'
 
@@ -181,7 +183,8 @@ const PHASES = [
   { n: 'Fase 2', label: 'Conversaciones + historial + SSE', state: 'done' },
   { n: 'Fase 3', label: 'Agente agnóstico: LLM en streaming', state: 'done' },
   { n: 'Fase 4', label: 'Tools: file_search (pgvector) y web_search (SearXNG)', state: 'done' },
-  { n: 'Fase 5', label: 'Rutas estructuradas + despliegue Docker', state: 'next' },
+  { n: 'Fase 5', label: 'Rutas estructuradas (tarjeta + mapa)', state: 'done' },
+  { n: 'Fase 6', label: 'Despliegue con Docker Compose', state: 'next' },
 ] as const
 
 const PRACTICES = [
@@ -263,6 +266,18 @@ function StatusPill({ status }: { status: Status }) {
 }
 
 export default function Sistema() {
+  const [agentInfo, setAgentInfo] = useState<AgentInfo | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchAgentInfo().then((info) => {
+      if (!cancelled) setAgentInfo(info)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   return (
     <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:py-14">
       <header className="animate-fade-up max-w-3xl">
@@ -298,7 +313,10 @@ export default function Sistema() {
             </span>
           </p>
         </div>
-        <ArchitectureDiagram />
+        <ArchitectureDiagram
+          provider={agentInfo?.provider ?? undefined}
+          model={agentInfo?.model ?? undefined}
+        />
       </section>
 
       <div className="mt-10 grid items-start gap-8 lg:grid-cols-[1.15fr_0.85fr]">

@@ -18,6 +18,11 @@ Lo construimos **paso a paso**.
   `knowledge/guia-local-lima.pdf` con fastembed en CPU + pgvector) y `web_search`
   (SearXNG self-hosted con respaldo DuckDuckGo HTML). El chat muestra chips de tools y
   la tarjeta de fuentes; tools y citas quedan guardadas en `messages`.
+- **Paso 5 — Rutas estructuradas ✅**: cuando pides una ruta, el agente emite un bloque
+  ` ```itinerario ` con JSON; el backend lo captura del stream, lo valida/normaliza, lo guarda
+  en `itineraries` (migración `0004_itineraries`) y emite `itinerary_start` + `itinerary`.
+  El chat muestra la **tarjeta de ruta** y «Ver ruta» abre `/rutas/:id` con días, paradas y mapa.
+  Endpoints: `GET /api/itineraries`, `GET /api/itineraries/{id}`.
 
 > Puertos: el proyecto original `guia-local` usa 5173/8000.
 > Este proyecto usa **5174** (Vite) y **8010** (FastAPI) para no chocar.
@@ -192,6 +197,31 @@ cd backend
 curl -s "http://localhost:8081/search?q=clima+lima&format=json" | python3 -c "import sys,json; print(len(json.load(sys.stdin)['results']))"
 ```
 
+### Paso 5 — Rutas estructuradas (itinerarios)
+
+1. `knowledge/instructions.md` incluye el contrato: al pedir una ruta, el modelo escribe
+   2–4 frases y luego un bloque ` ```itinerario ` con JSON (`title`, `subtitle`, `tags`,
+   `budget`, `intro`, `days[].places[]` con `category`, `cost`, `time`, `lat/lng`…).
+2. `backend/app/itinerary.py` tiene dos piezas:
+   - `ItineraryFilter`: va separando el stream; el texto normal sale como `token`, el bloque
+     se captura (y avisa `itinerary_start` para mostrar el skeleton «cargando ruta»).
+   - `normalize_itinerary`: valida categorías, costes, coordenadas dentro de Lima, asigna ids
+     a las paradas y descarta días vacíos.
+3. `main.py` guarda la ruta con `save_itinerary` (slug único por usuario), enlaza
+   `messages.itinerary_id` y emite `{"type":"itinerary","id":...,"itinerary":{...}}`.
+4. El frontend ya escuchaba esos eventos: pinta `<ItineraryCard />` en el chat y al recargar
+   reconstruye la tarjeta desde `GET /api/conversations/{id}` (incluye `itinerary`).
+5. En `/rutas/:id`, la página pide `GET /api/itineraries/{id}` y renderiza días, paradas,
+   consejos, costes y el mapa Leaflet/OpenStreetMap.
+
+```text
+Usuario: «Arma una ruta gastronómica de un día en Lima»
+  → agent (DeepSeek) usa file_search / web_search
+  → escribe intro + ```itinerario { ... } ```
+  → backend filtra el bloque (no se ve JSON crudo), lo normaliza y lo guarda
+  → SSE: itinerary_start → itinerary → tarjeta «RUTA PROPUESTA» → «Ver ruta» (/rutas/:id)
+```
+
 ## Endpoints
 
 | Método | Ruta | Auth | Qué hace |
@@ -207,6 +237,8 @@ curl -s "http://localhost:8081/search?q=clima+lima&format=json" | python3 -c "im
 | `DELETE` | `/api/conversations/{id}` | Bearer | Soft delete → `204` |
 | `POST` | `/api/chat/stream` | Bearer | `{ message, conversationId }` → SSE con la respuesta del LLM |
 | `GET` | `/api/agent` | — | Ficha del agente: modelo, proveedor, instrucciones y tools |
+| `GET` | `/api/itineraries` | Bearer | Rutas generadas por el usuario |
+| `GET` | `/api/itineraries/{id}` | Bearer | Una ruta normalizada (404 si es de otro usuario) |
 
 Prueba rápida con curl:
 
@@ -233,14 +265,15 @@ backend/
   app/
     config.py     # variables de entorno
     db.py         # engine + sesión SQLAlchemy
-    models.py     # User, Conversation, Message, Document, DocumentChunk
+    models.py     # User, Conversation, Message, Itinerary, Document, DocumentChunk
     auth.py       # scrypt, JWT, get_current_user
     agent.py      # grafo LangGraph agent ⇄ tools + ChatOpenAI
     tools.py      # file_search y web_search (@tool con content_and_artifact)
     rag.py        # PDF → chunks → fastembed → pgvector; búsqueda coseno
-    services.py   # consultas de conversaciones/mensajes filtradas por user_id
-    main.py       # FastAPI: auth, conversaciones, chat SSE con tools/citas, /api/agent
-  migrations/     # Alembic: 0001_users, 0002_conversations_messages, 0003_pgvector_documents
+    itinerary.py  # filtro del bloque ```itinerario``` + normalización del JSON
+    services.py   # conversaciones, mensajes e itinerarios filtrados por user_id
+    main.py       # FastAPI: auth, conversaciones, chat SSE con tools/citas/itinerario, /api/agent
+  migrations/     # Alembic: 0001_users, 0002_conversations_messages, 0003_pgvector_documents, 0004_itineraries
   requirements.txt
   .env.example
 knowledge/        # instructions.md + guia-local-lima.pdf
@@ -259,5 +292,5 @@ Makefile
 3. ~~Conversaciones + historial en PostgreSQL + SSE~~ ✅
 4. ~~Agente agnóstico: LangGraph + LLM en streaming~~ ✅
 5. ~~Tools en LangGraph: `file_search` (guía PDF con pgvector) y `web_search` (SearXNG)~~ ✅
-6. Itinerarios estructurados (bloque `itinerario` → tarjeta y mapa)
+6. ~~Itinerarios estructurados (bloque `itinerario` → tarjeta y mapa)~~ ✅
 7. Despliegue con Docker Compose

@@ -11,9 +11,9 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from .models import Conversation, Message, utcnow
+from .models import Conversation, Itinerary, Message, utcnow
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -30,16 +30,19 @@ def conversation_to_dict(conv: Conversation) -> dict[str, Any]:
 
 
 def message_to_dict(msg: Message) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "id": str(msg.id),
         "role": msg.role,
         "content": msg.content,
         "status": msg.status,
         "tools": msg.tools or [],
         "citations": msg.citations or [],
-        "itineraryId": None,
+        "itineraryId": msg.itinerary_id,
         "createdAt": _iso(msg.created_at),
     }
+    if msg.itinerary is not None:
+        data["itinerary"] = msg.itinerary.data
+    return data
 
 
 def get_owned_conversation(
@@ -83,6 +86,7 @@ def conversation_detail(db: Session, conv: Conversation) -> dict[str, Any]:
     messages = db.scalars(
         select(Message)
         .where(Message.conversation_id == conv.id)
+        .options(selectinload(Message.itinerary))
         .order_by(Message.created_at)
     ).all()
     return {
@@ -94,3 +98,65 @@ def conversation_detail(db: Session, conv: Conversation) -> dict[str, Any]:
 def soft_delete_conversation(db: Session, conv: Conversation) -> None:
     conv.deleted_at = utcnow()
     db.commit()
+
+
+# --------------------------------------------------------------------------- itinerarios
+
+
+def save_itinerary(
+    db: Session,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID | None,
+    normalized: dict[str, Any] | None,
+) -> Itinerary | None:
+    """Guarda el itinerario normalizado con un id único (slug o slug-2, slug-3…)."""
+    if normalized is None:
+        return None
+
+    base_id = normalized["id"]
+    candidate = base_id
+    suffix = 2
+    while True:
+        existing = db.get(Itinerary, candidate)
+        if existing is None:
+            break
+        if (
+            existing.user_id == user_id
+            and existing.data.get("title") == normalized.get("title")
+            and existing.data.get("days") == normalized.get("days")
+        ):
+            # Misma ruta regenerada: reutilizamos la existente
+            return existing
+        candidate = f"{base_id}-{suffix}"
+        suffix += 1
+
+    saved_data = {**normalized, "id": candidate}
+    row = Itinerary(
+        id=candidate,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        title=str(normalized.get("title") or ""),
+        data=saved_data,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def get_owned_itinerary(db: Session, user_id: uuid.UUID, itinerary_id: str) -> Itinerary | None:
+    row = db.get(Itinerary, itinerary_id)
+    if row is None or row.user_id != user_id:
+        return None
+    return row
+
+
+def list_itineraries(db: Session, user_id: uuid.UUID, limit: int = 100) -> list[Itinerary]:
+    return list(
+        db.scalars(
+            select(Itinerary)
+            .where(Itinerary.user_id == user_id)
+            .order_by(Itinerary.created_at.desc())
+            .limit(limit)
+        ).all()
+    )

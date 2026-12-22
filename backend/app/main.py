@@ -51,13 +51,17 @@ from .auth import (
 )
 from .config import settings
 from .db import SessionLocal, get_db
-from .models import Conversation, Message, User, utcnow
+from .itinerary import ItineraryFilter, normalize_itinerary
+from .models import Message, User, utcnow
 from .services import (
     conversation_detail,
     conversation_to_dict,
     create_conversation,
     get_owned_conversation,
+    get_owned_itinerary,
     list_conversations,
+    list_itineraries,
+    save_itinerary,
     soft_delete_conversation,
 )
 
@@ -322,6 +326,9 @@ def chat_event_stream(
     tools_state: dict[str, dict[str, Any]] = {}  # id -> {id, type, label, status}
     active_tools: dict[str, str] = {}  # tipo de tool -> id del chip activo
     citations: list[dict[str, Any]] = []
+    itinerary_id: str | None = None
+    itinerary_filter = ItineraryFilter()
+    itinerary_started_announced = 0
     try:
         conv = get_owned_conversation(db, user_id, conversation_id)
         if conv is None:
@@ -334,7 +341,7 @@ def chat_event_stream(
                 return
             saved = True
             content = "".join(chunks)
-            if not content and status == "interrupted":
+            if not content and itinerary_id is None and status == "interrupted":
                 return
             db.add(
                 Message(
@@ -344,11 +351,49 @@ def chat_event_stream(
                     status=status,
                     tools=list(tools_state.values()),
                     citations=citations[:20],
+                    itinerary_id=itinerary_id,
                     latency_ms=int((time.perf_counter() - started) * 1000),
                 )
             )
             conv.updated_at = utcnow()
             db.commit()
+
+        def persist_itinerary(raw: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal itinerary_id
+            normalized = normalize_itinerary(raw)
+            if normalized is None:
+                return None
+            row = save_itinerary(db, user_id, conv.id, normalized)
+            if row is None:
+                return None
+            itinerary_id = row.id
+            return {**row.data, "conversationId": str(conv.id)}
+
+        def emit_itinerary(payload: dict[str, Any]) -> Iterator[str]:
+            saved_itinerary = persist_itinerary(payload)
+            if saved_itinerary is not None:
+                yield sse(
+                    {
+                        "type": "itinerary",
+                        "id": saved_itinerary["id"],
+                        "itinerary": saved_itinerary,
+                    }
+                )
+
+        def process_text(raw: str) -> Iterator[str]:
+            """Filtra el bloque ```itinerario```: texto normal -> token; bloque -> itinerary."""
+            nonlocal itinerary_started_announced
+            if not raw:
+                return
+            for kind, payload in itinerary_filter.feed(raw):
+                if kind == "text":
+                    chunks.append(payload)
+                    yield sse({"type": "token", "value": payload})
+                else:
+                    yield from emit_itinerary(payload)
+            while itinerary_started_announced < itinerary_filter.itinerary_blocks_started:
+                itinerary_started_announced += 1
+                yield sse({"type": "itinerary_start"})
 
         # 1) Guardar el mensaje del usuario antes de llamar al agente
         db.add(Message(conversation_id=conv.id, role="user", content=message, status="complete"))
@@ -360,9 +405,7 @@ def chat_event_stream(
             for event in agent.stream_chat(db, conv.id):
                 etype = event.get("type")
                 if etype == "token":
-                    value = str(event.get("value") or "")
-                    chunks.append(value)
-                    yield sse({"type": "token", "value": value})
+                    yield from process_text(str(event.get("value") or ""))
 
                 elif etype == "tool_start":
                     key = str(event.get("tool") or "tool")
@@ -398,7 +441,15 @@ def chat_event_stream(
             yield sse({"type": "error", "message": _friendly_error(exc)})
             return
 
-        # 3) Cerrar tools abiertas, emitir fuentes y guardar el mensaje del asistente
+        # 3) Vaciar el filtro de itinerario (texto o bloque sin cerrar)
+        for kind, payload in itinerary_filter.finish():
+            if kind == "text":
+                chunks.append(payload)
+                yield sse({"type": "token", "value": payload})
+            else:
+                yield from emit_itinerary(payload)
+
+        # Cerrar tools abiertas, emitir fuentes y guardar el mensaje del asistente
         for tool_id in list(active_tools.values()):
             if tool_id in tools_state:
                 tools_state[tool_id]["status"] = "done"
@@ -447,6 +498,33 @@ def chat_stream(
 
 
 # --------------------------------------------------------------------------- ficha del agente
+
+
+def _itinerary_with_context(row: Any) -> dict[str, Any]:
+    """Itinerario normalizado + conversación que lo originó (para «Volver al chat»)."""
+    return {
+        **row.data,
+        "conversationId": str(row.conversation_id) if row.conversation_id else None,
+    }
+
+
+@app.get("/api/itineraries")
+def get_itineraries(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[dict[str, Any]]:
+    return [_itinerary_with_context(row) for row in list_itineraries(db, user.id)]
+
+
+@app.get("/api/itineraries/{itinerary_id}")
+def get_itinerary(
+    itinerary_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    row = get_owned_itinerary(db, user.id, itinerary_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Ruta no encontrada")
+    return _itinerary_with_context(row)
 
 
 @app.get("/api/agent")

@@ -84,10 +84,31 @@ class Message(Base):
     tools: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     # Fuentes citadas (se llena en el paso del agente)
     citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    itinerary_id: Mapped[str | None] = mapped_column(
+        ForeignKey("itineraries.id", ondelete="SET NULL"), nullable=True
+    )
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    itinerary: Mapped[Itinerary | None] = relationship()
+
+
+class Itinerary(Base):
+    __tablename__ = "itineraries"
+
+    # Slug legible y único (compatible con las URLs /rutas/:id que ya usa el frontend)
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # Itinerary normalizado para el frontend (days -> places -> ...)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class Document(Base):
@@ -131,6 +152,7 @@ __all__ = [
     "User",
     "Conversation",
     "Message",
+    "Itinerary",
     "Document",
     "DocumentChunk",
     "EMBEDDING_DIM",

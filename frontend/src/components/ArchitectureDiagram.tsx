@@ -130,7 +130,13 @@ function Card({
   )
 }
 
-export default function ArchitectureDiagram() {
+export default function ArchitectureDiagram({
+  provider = 'DeepSeek',
+  model = 'deepseek-flash',
+}: {
+  provider?: string
+  model?: string
+} = {}) {
   return (
     <div className="overflow-x-auto rounded-2xl">
       <div className="min-w-[920px]">
@@ -312,7 +318,7 @@ export default function ArchitectureDiagram() {
           <Chip x={86} y={362} w={100} label="Leaflet + OSM" />
           <Chip x={192} y={362} w={86} label="JWT local" />
           <text x="86" y="414" fontFamily={SANS} fontSize="11" fill="#6b7a72">
-            http://localhost:5173 · pnpm dev
+            http://localhost:5174 · pnpm dev
           </text>
 
           {/* Backend */}
@@ -360,7 +366,7 @@ export default function ArchitectureDiagram() {
             API compatible con OpenAI
           </text>
           <text x="866" y="126" fontFamily={SANS} fontSize="13" fontWeight="700" fill={INK}>
-            OpenRouter · Ollama · vLLM
+            {provider} · {model}
           </text>
           <Chip x={866} y={138} w={98} label="Tool calling" />
           <Chip x={970} y={138} w={116} label="file_search · PDF" />
