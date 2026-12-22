@@ -358,6 +358,20 @@ Workflows en `.github/workflows/`:
 > `deploy.sh` también funciona sin CI/CD: si `APP_IMAGE` está comentado en
 > `.env.production`, construye la imagen en el propio VPS.
 
+## Servidor actual (DigitalOcean)
+
+El servidor real y cómo se configuró (Droplet, firewall, Docker, `.env.production`, GHCR,
+GitHub Actions, backups, verificación y operación) está documentado en
+[`docs/SERVIDOR.md`](docs/SERVIDOR.md).
+
+Resumen:
+
+- Droplet `guia-local-agnostico`: 2 vCPU / 4 GB / 80 GB, Ubuntu 24.04, NYC2, $24/mes.
+- URL temporal con HTTPS: `https://107.170.20.231.sslip.io`.
+- Stack en el Droplet: `caddy` (80/443) → `app` → `db` (pgvector) + `searxng` + DeepSeek.
+- Deploy automático: push a `main` → CI → imagen a GHCR → SSH → `./scripts/deploy.sh`.
+- Backup diario por cron a las 03:00 con `scripts/backup.sh`.
+
 ## Siguientes pasos
 
 1. ~~Frontend (interfaces)~~ ✅
